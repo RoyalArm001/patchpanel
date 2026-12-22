@@ -49,6 +49,11 @@ function normalizeEnv(source = process.env) {
   env.TRUST_PROXY = trim('TRUST_PROXY') || 'true';
   env.MAX_STATE_BYTES = trim('MAX_STATE_BYTES') || String(16 * 1024 * 1024);
   env.HEALTH_TOKEN = trim('HEALTH_TOKEN');
+  env.DEPLOY_WEBHOOK_SECRET = trim('DEPLOY_WEBHOOK_SECRET');
+  env.DEPLOY_BRANCH = trim('DEPLOY_BRANCH') || 'main';
+  const rawBase = trim('APP_BASE_PATH') || trim('PASSENGER_BASE_URI');
+  env.APP_BASE_PATH =
+    rawBase && rawBase !== '/' ? '/' + rawBase.replace(/^\/+|\/+$/g, '') : '';
   return env;
 }
 

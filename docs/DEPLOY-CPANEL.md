@@ -168,9 +168,30 @@ Supported roles:
 
 ---
 
-## 7. Migrating Existing Data from PostgreSQL (Optional)
+## 7. Migrating Existing Data from PostgreSQL / Supabase (Optional)
 
-### From a JSON export file (recommended, zero `pg` dependency needed)
+### From a PostgreSQL `pg_dump` `data.sql` file (Recommended for large 100+ MB dumps)
+
+Streams `COPY ... FROM stdin;` line-by-line with low RAM usage (safe on CloudLinux LVE):
+
+```bash
+# Dry-run validation first (writes nothing, checks max row size)
+bash scripts/cpanel-exec.sh npm run db:import-postgres -- --pg-dump /path/to/supabase-data.sql --dry-run
+
+# Two-pass streaming import (core tables atomic + history streamed & idempotent)
+bash scripts/cpanel-exec.sh npm run db:import-postgres -- --pg-dump /path/to/supabase-data.sql
+```
+
+### From Supabase Table Editor `*_rows.sql` exports
+
+```bash
+bash scripts/cpanel-exec.sh npm run db:import-postgres -- --sql-dir /path/to/sql-folder --dry-run
+bash scripts/cpanel-exec.sh npm run db:import-postgres -- --sql-dir /path/to/sql-folder --no-snapshot
+```
+
+> Security: After verifying imported data in the UI, delete or move all `.sql` dump files out of `~/repositories/patchpanel` into a private `chmod 700` archive directory.
+
+### From a JSON export file (zero `pg` dependency needed)
 
 ```bash
 # Dry-run validation first (writes nothing)
@@ -199,12 +220,66 @@ npm run db:import-sqlite -- /path/to/rackmap.sqlite
 
 ---
 
-## 8. SSL / HTTPS Configuration
+## 8. Domain, Subdomain Routing & SSL / HTTPS Configuration
 
-1. Open **cPanel → SSL/TLS Status** (AutoSSL / Let's Encrypt).
-2. Ensure `phachpanel.smarttechllc.am` has an active, valid SSL certificate.
+> **Important:** Always mount Patch Panel at the dedicated subdomain root `https://phachpanel.smarttechllc.am/` — **not** under a subpath like `smarttechllc.am/phachpanel`. The PWA Service Worker, `manifest.webmanifest`, `HttpOnly` cookie paths (`/api`), and root-relative API routes require root `/` and must stay isolated from the main `smarttechllc.am` site.
+
+1. Open **cPanel → Domains → Create A New Domain**:
+   - Domain: `phachpanel.smarttechllc.am`
+   - **Uncheck** *"Share document root"* (use its own dedicated document root, e.g. `phachpanel.smarttechllc.am`).
+   - Verify DNS `A` record points to the cPanel server IP.
+2. Open **cPanel → SSL/TLS Status** (or **Manage SSL Sites**):
+   - Either run **AutoSSL** for `phachpanel.smarttechllc.am` or attach the valid wildcard certificate `*.smarttechllc.am` to the `phachpanel.smarttechllc.am` VirtualHost so Apache never falls back to the server's default self-signed certificate.
 3. Open **cPanel → Domains** and enable **Force HTTPS Redirect** for `phachpanel.smarttechllc.am`.
-4. Ensure `APP_URL=https://phachpanel.smarttechllc.am` is set in `.env` so `Secure` cookies and `Strict-Transport-Security` headers are active.
+4. Open **cPanel → Setup Node.js App** and ensure **Application URL** is `phachpanel.smarttechllc.am` (root `/`), **Application root** is `repositories/patchpanel`, and **Startup file** is `new-start.js`.
+5. *(Optional)* If users previously visited `https://smarttechllc.am/phachpanel`, remove any Node.js App mounted on `/phachpanel` and add a clean 301 redirect in `smarttechllc.am`'s `.htaccess` (`Redirect 301 /phachpanel https://phachpanel.smarttechllc.am/`).
+6. Ensure `APP_URL=https://phachpanel.smarttechllc.am` is set in `.env` so `Secure` cookies and `Strict-Transport-Security` headers are active.
+
+---
+
+## 8.5 Automatic Updates from GitHub
+
+This repository provides three complementary ways to keep cPanel automatically updated from `origin/main` without touching `.env` or user data:
+
+### Option 1 — Automatic 5-Minute Cron Update + Hourly Backup (Recommended, 1 command)
+
+Run once in **cPanel → Terminal**:
+
+```bash
+cd ~/repositories/patchpanel
+bash scripts/install-cpanel-crons.sh
+```
+
+This idempotently installs two Cron Jobs:
+- `scripts/cpanel-autoupdate.sh` every **5 minutes** (fetches `origin/main`, fast-forward pulls only when new commits exist, runs `scripts/cpanel-deploy.sh`, restarts Passenger, logs to `tmp/autoupdate.log`).
+- `npm run backup:capture` every **hour** (MySQL automatic backup with `GET_LOCK`).
+
+### Option 2 — Instant GitHub Push Webhook (`POST /api/deploy/webhook`)
+
+1. Generate a 64-char secret and add it to `.env`:
+   ```env
+   DEPLOY_WEBHOOK_SECRET=YOUR_64_HEX_SECRET
+   DEPLOY_BRANCH=main
+   ```
+2. Restart Passenger (`touch ~/repositories/patchpanel/tmp/restart.txt`).
+3. In GitHub repo → **Settings → Webhooks → Add webhook**:
+   - **Payload URL**: `https://phachpanel.smarttechllc.am/api/deploy/webhook`
+   - **Content type**: `application/json`
+   - **Secret**: same `DEPLOY_WEBHOOK_SECRET`
+   - **Events**: Just the `push` event.
+
+Every signed push to `main` immediately triggers `scripts/cpanel-autoupdate.sh` in the background.
+
+### Option 3 — cPanel Git™ Version Control (`.cpanel.yml`)
+
+1. In **cPanel → Git™ Version Control → Manage** (`repositories/patchpanel`):
+   - Click **Pull or Deploy → Update from Remote**, then **Deploy HEAD Commit**.
+2. `.cpanel.yml` automatically runs `scripts/cpanel-deploy.sh`, which:
+   - Activates CloudLinux `nodevenv` safely,
+   - Runs `npm ci --omit=dev` only when `package-lock.json` changed,
+   - Runs `npm run db:migrate` idempotently when `.env` is configured,
+   - Touches `tmp/restart.txt` for a zero-downtime Passenger reload,
+   - Logs non-secret status to `tmp/last-deploy.log` without touching `.env` or user data.
 
 ---
 

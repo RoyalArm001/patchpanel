@@ -3,7 +3,8 @@ const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { randomUUID, createHash, timingSafeEqual } = require('node:crypto');
+const { randomUUID, createHash, createHmac, timingSafeEqual } = require('node:crypto');
+const { spawn } = require('node:child_process');
 const { root, publicFiles } = require('./public-files');
 const Domain = require('../shared/domain');
 const ExcelJS = require('exceljs');
@@ -202,6 +203,9 @@ function createApp(options = {}) {
 
     try {
       const url = new URL(req.url, 'http://localhost');
+      if (env.APP_BASE_PATH && (url.pathname === env.APP_BASE_PATH || url.pathname.startsWith(env.APP_BASE_PATH + '/'))) {
+        url.pathname = url.pathname.slice(env.APP_BASE_PATH.length) || '/';
+      }
       const clientIp = envConfig.getClientIp(req, env);
       const auditActions = {
         'POST /api/backup/restore': 'backup.restore',
@@ -285,6 +289,74 @@ function createApp(options = {}) {
         }
         res.auditContext.action = undefined;
         return json(res, statusCode, payload);
+      }
+
+      if (url.pathname === '/api/deploy/webhook') {
+        res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+        res.auditContext.action = undefined;
+        if (!env.DEPLOY_WEBHOOK_SECRET || env.DEPLOY_WEBHOOK_SECRET.length < 32) {
+          return json(res, 404, { error: 'Not found' });
+        }
+        if (req.method !== 'POST') {
+          return json(res, 405, { error: 'Method not allowed' });
+        }
+        const maxWebhookBytes = 1024 * 1024;
+        let rawBuf;
+        if (req.body !== undefined) {
+          rawBuf = Buffer.isBuffer(req.body)
+            ? req.body
+            : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body), 'utf8');
+          if (rawBuf.length > maxWebhookBytes) {
+            return json(res, 413, { error: 'Payload too large' });
+          }
+        } else {
+          let total = 0;
+          const chunks = [];
+          for await (const chunk of req) {
+            total += chunk.length;
+            if (total > maxWebhookBytes) {
+              return json(res, 413, { error: 'Payload too large' });
+            }
+            chunks.push(chunk);
+          }
+          rawBuf = Buffer.concat(chunks);
+        }
+        const providedSig = String(req.headers['x-hub-signature-256'] || '');
+        const expectedSig =
+          'sha256=' + createHmac('sha256', env.DEPLOY_WEBHOOK_SECRET).update(rawBuf).digest('hex');
+        if (!safeEqual(providedSig, expectedSig)) {
+          return json(res, 401, { error: 'Invalid signature' });
+        }
+        let payload;
+        try {
+          payload = rawBuf.length ? JSON.parse(rawBuf.toString('utf8')) : {};
+        } catch {
+          return json(res, 400, { error: 'Invalid JSON' });
+        }
+        const ghEvent = String(req.headers['x-github-event'] || 'push').toLowerCase();
+        if (ghEvent === 'ping') {
+          return json(res, 200, { ok: true, event: 'ping' });
+        }
+        if (ghEvent !== 'push') {
+          return json(res, 200, { ok: true, ignored: true, event: ghEvent });
+        }
+        const branch = env.DEPLOY_BRANCH || 'main';
+        const targetRef = 'refs/heads/' + branch;
+        if (payload.ref && payload.ref !== targetRef) {
+          return json(res, 200, { ok: true, ignored: true, ref: payload.ref });
+        }
+        if (typeof options.onDeployWebhook === 'function') {
+          await options.onDeployWebhook({ branch, ref: payload.ref || targetRef });
+        } else {
+          const child = spawn('/bin/bash', [path.join(root, 'scripts', 'cpanel-autoupdate.sh')], {
+            cwd: root,
+            detached: true,
+            stdio: 'ignore',
+            env: { ...process.env, DEPLOY_BRANCH: branch }
+          });
+          child.unref();
+        }
+        return json(res, 202, { ok: true, queued: true, branch });
       }
 
       if (url.pathname === '/asset-manifest.json' && req.method === 'GET') {

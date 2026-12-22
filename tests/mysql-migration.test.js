@@ -503,3 +503,275 @@ test('Supabase SQL dump parser handles INSERT rows, escaped quotes, UTF-8 JSON, 
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test('new-start.js auto-boots and calls server.listen("passenger") when required by PhusionPassenger', () => {
+  const http = require('node:http');
+  const modPath = require.resolve('../new-start');
+  const savedCache = require.cache[modPath];
+  const savedPassenger = global.PhusionPassenger;
+  const origListen = http.Server.prototype.listen;
+  let configured = null;
+  let listenedTarget = null;
+  const createdServers = [];
+
+  try {
+    delete require.cache[modPath];
+    global.PhusionPassenger = {
+      configure(opts) {
+        configured = opts;
+      }
+    };
+    http.Server.prototype.listen = function (target, cb) {
+      listenedTarget = target;
+      createdServers.push(this);
+      if (typeof cb === 'function') cb();
+      return this;
+    };
+    require('../new-start');
+    assert.deepEqual(configured, { autoInstall: false });
+    assert.equal(listenedTarget, 'passenger');
+  } finally {
+    http.Server.prototype.listen = origListen;
+    for (const s of createdServers) s.close?.();
+    if (savedPassenger === undefined) delete global.PhusionPassenger;
+    else global.PhusionPassenger = savedPassenger;
+    if (savedCache) require.cache[modPath] = savedCache;
+    else delete require.cache[modPath];
+  }
+});
+
+test('APP_BASE_PATH / PASSENGER_BASE_URI strips configured subpath prefix for health checks', async t => {
+  const server = startServer({
+    listen: false,
+    noSignals: true,
+    cloud: true,
+    enableBackupTimer: false,
+    store: {
+      engine: 'mysql',
+      ping: async () => ({ ok: true, schemaVersion: 3 }),
+      list: async () => [],
+      close() {}
+    },
+    env: { NODE_ENV: 'production', PASSENGER_BASE_URI: '/phachpanel' }
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(r => server.close(r));
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const res = await fetch(base + '/phachpanel/api/health');
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.status, 'ok');
+});
+
+test('streaming pg_dump COPY parser validates and imports PostgreSQL data.sql atomically', async () => {
+  const os = require('node:os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchpanel-pgdump-'));
+  try {
+    const dumpPath = path.join(tmpDir, 'supabase-data.sql');
+    const companyState = {
+      ...D.empty(),
+      company: 'SmartTech HQ\\Main\tԵրևան',
+      floors: [{ id: 'fl-1', name: '1-ին հարկ', racks: [] }]
+    };
+    const escCopy = s => String(s).replace(/\\/g, '\\\\').replace(/\t/g, '\\t').replace(/\n/g, '\\n').replace(/\r/g, '\\r');
+    const pinHash = await hashPin('1234567890');
+    const bodyCopy = escCopy(JSON.stringify(companyState));
+    const dumpSql = [
+      'SET standard_conforming_strings = on;',
+      'COPY "rackmap"."companies" ("id", "revision", "body", "created_at") FROM stdin;',
+      `default\t5\t${bodyCopy}\t2026-10-12 17:46:19.319+00`,
+      '\\.',
+      'COPY "rackmap"."company_history" ("company_id", "revision", "saved_at", "body") FROM stdin;',
+      `default\t4\t2026-10-12 17:00:00+00\t${bodyCopy}`,
+      `deleted-id\t1\t2026-10-11 00:00:00+00\t${bodyCopy}`,
+      '\\.',
+      'COPY "rackmap"."pin_keys" ("id", "label", "pin_hash", "enabled", "created_at", "role", "updated_at") FROM stdin;',
+      `pin-admin-1\tAdmin\t${pinHash}\tt\t2026-09-16 19:58:07.133675+00\tadmin\t2026-11-16 09:31:30.552569+00`,
+      '\\.',
+      'COPY "rackmap"."pin_company_access" ("pin_id", "company_id") FROM stdin;',
+      'pin-admin-1\tdefault',
+      'pin-admin-1\tdeleted-id',
+      '\\.',
+      'COPY "rackmap"."audit_log" ("id", "created_at", "space", "owner", "actor", "ip", "action", "target") FROM stdin;',
+      '1\t2026-10-10 16:33:01.007+00\tshared\t\tpin:pin-admin-1\t127.0.0.1\tpin.login\tdefault',
+      '\\.',
+      'COPY "auth"."users" ("id", "email", "encrypted_password", "raw_user_meta_data", "created_at", "phone", "deleted_at") FROM stdin;',
+      '0675eed9-b77d-4fb1-ab27-ca9be995bfe5\tUser@Example.com\t$2a$10$legacy\t{"username":"testuser","full_name":"Test User"}\t2026-09-10 04:21:28.972744+00\t\\N\t\\N',
+      '\\.',
+      'COPY "rackmap"."schema_version" ("version") FROM stdin;',
+      '9',
+      '\\.'
+    ].join('\n');
+    fs.writeFileSync(dumpPath, dumpSql, 'utf8');
+
+    // Dry-run needs no DB connection
+    const dry = await pgImport.importPgDumpStreamToMysql(null, dumpPath, { dryRun: true });
+    assert.equal(dry.dryRun, true);
+    assert.equal(dry.validated.companies, 1);
+    assert.equal(dry.validated.history, 1);
+    assert.equal(dry.validated.pinKeys, 1);
+    assert.equal(dry.validated.pinAccess, 1);
+    assert.equal(dry.validated.auditLog, 1);
+    assert.equal(dry.validated.users, 1);
+    assert.equal(dry.ignoredTables['rackmap.schema_version'], 1);
+    assert.ok(dry.maxRowBytes > 0);
+
+    // Real streaming import against mock MySQL connection
+    const companiesMap = new Map([['default', { revision: 0, body: JSON.stringify(D.empty()) }]]);
+    const historySet = new Set();
+    let committed = false;
+    const conn = {
+      async beginTransaction() {},
+      async commit() { committed = true; },
+      async rollback() {},
+      release() {},
+      async query(sql, params) {
+        if (sql.startsWith('SHOW VARIABLES')) return [[{ Variable_name: 'max_allowed_packet', Value: '67108864' }]];
+        if (sql.startsWith('SELECT created_at, space')) return [[]];
+        if (sql.startsWith('SELECT revision, body FROM companies')) {
+          const r = companiesMap.get(params[0]);
+          return [r ? [r] : []];
+        }
+        if (sql.startsWith('UPDATE companies SET')) {
+          companiesMap.set(params[5], { revision: params[0], body: params[4] });
+          return [{ affectedRows: 1 }];
+        }
+        if (sql.startsWith('SELECT revision FROM company_history')) {
+          const k = `${params[0]}:${params[1]}`;
+          return [historySet.has(k) ? [{ revision: params[1] }] : []];
+        }
+        if (sql.startsWith('INSERT INTO company_history')) {
+          historySet.add(`${params[0]}:${params[1]}`);
+          return [{ affectedRows: 1 }];
+        }
+        return [{ affectedRows: 1 }];
+      }
+    };
+    const res = await pgImport.importPgDumpStreamToMysql({ getConnection: async () => conn }, dumpPath, { dryRun: false });
+    assert.equal(committed, true);
+    assert.equal(res.inserted.companiesReplacedEmpty, 1);
+    assert.equal(res.inserted.history, 1);
+    assert.equal(res.inserted.pinKeys, 1);
+    assert.equal(res.inserted.pinAccess, 1);
+    assert.equal(res.inserted.auditLog, 1);
+    assert.equal(res.inserted.users, 1);
+    assert.equal(JSON.parse(companiesMap.get('default').body).company, 'SmartTech HQ\\Main\tԵրևան');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('cPanel Git auto-deploy config (.cpanel.yml, scripts and CI workflow) exist with LF endings', () => {
+  const rootDir = path.join(__dirname, '..');
+  const yml = fs.readFileSync(path.join(rootDir, '.cpanel.yml'), 'utf8');
+  assert.match(yml, /scripts\/cpanel-deploy\.sh/);
+  for (const rel of [
+    '.cpanel.yml',
+    '.github/workflows/ci.yml',
+    'scripts/cpanel-deploy.sh',
+    'scripts/cpanel-autoupdate.sh',
+    'scripts/install-cpanel-crons.sh'
+  ]) {
+    const bytes = fs.readFileSync(path.join(rootDir, rel));
+    assert.ok(!bytes.includes(13), `${rel} must use LF line endings (no CR)`);
+  }
+});
+
+test('POST /api/deploy/webhook enforces HMAC signature, handles ping/branch filter and queues deploy', async t => {
+  const { createHmac } = require('node:crypto');
+  const secret = 'w'.repeat(48);
+  const sign = body => 'sha256=' + createHmac('sha256', secret).update(body).digest('hex');
+
+  // 1. Disabled (404) when DEPLOY_WEBHOOK_SECRET is unset
+  const disabledServer = createApp({
+    cloud: true,
+    enableBackupTimer: false,
+    store: { engine: 'mysql', ping: async () => ({ ok: true }), list: async () => [], close() {} },
+    env: { NODE_ENV: 'production' }
+  });
+  await new Promise(r => disabledServer.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    disabledServer.closeAllConnections();
+    await new Promise(r => disabledServer.close(r));
+  });
+  const disabledRes = await fetch(`http://127.0.0.1:${disabledServer.address().port}/api/deploy/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(disabledRes.status, 404);
+
+  // 2. Enabled with secret
+  const calls = [];
+  const server = createApp({
+    cloud: true,
+    enableBackupTimer: false,
+    store: { engine: 'mysql', ping: async () => ({ ok: true }), list: async () => [], close() {} },
+    env: { NODE_ENV: 'production', DEPLOY_WEBHOOK_SECRET: secret, DEPLOY_BRANCH: 'main' },
+    onDeployWebhook: async info => { calls.push(info); }
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(r => server.close(r));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // Missing/wrong signature -> 401
+  const badRes = await fetch(base + '/api/deploy/webhook', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=deadbeef' },
+    body: '{"ref":"refs/heads/main"}'
+  });
+  assert.equal(badRes.status, 401);
+  assert.equal(calls.length, 0);
+
+  // Valid ping -> 200
+  const pingBody = '{"zen":"keep calm"}';
+  const pingRes = await fetch(base + '/api/deploy/webhook', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-GitHub-Event': 'ping',
+      'X-Hub-Signature-256': sign(pingBody)
+    },
+    body: pingBody
+  });
+  assert.equal(pingRes.status, 200);
+  assert.deepEqual(await pingRes.json(), { ok: true, event: 'ping' });
+  assert.equal(calls.length, 0);
+
+  // Valid push to non-target branch -> 200 ignored
+  const otherBody = '{"ref":"refs/heads/feature"}';
+  const otherRes = await fetch(base + '/api/deploy/webhook', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-GitHub-Event': 'push',
+      'X-Hub-Signature-256': sign(otherBody)
+    },
+    body: otherBody
+  });
+  assert.equal(otherRes.status, 200);
+  const otherJson = await otherRes.json();
+  assert.equal(otherJson.ignored, true);
+  assert.equal(calls.length, 0);
+
+  // Valid push to main -> 202 queued & triggers hook
+  const mainBody = '{"ref":"refs/heads/main"}';
+  const mainRes = await fetch(base + '/api/deploy/webhook', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-GitHub-Event': 'push',
+      'X-Hub-Signature-256': sign(mainBody)
+    },
+    body: mainBody
+  });
+  assert.equal(mainRes.status, 202);
+  assert.deepEqual(await mainRes.json(), { ok: true, queued: true, branch: 'main' });
+  assert.deepEqual(calls, [{ branch: 'main', ref: 'refs/heads/main' }]);
+});

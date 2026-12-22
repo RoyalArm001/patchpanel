@@ -19,6 +19,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
+const readline = require('node:readline');
 const { randomBytes } = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
 const D = require('../src/shared/domain');
@@ -41,8 +42,10 @@ function parseArgs(argv) {
     dryRun: false,
     exportOnly: false,
     pgNoVerify: false,
+    noSnapshot: false,
     file: '',
     sqlDir: '',
+    pgDump: '',
     out: '',
     pgUrl: '',
     pgCa: '',
@@ -53,8 +56,10 @@ function parseArgs(argv) {
     if (token === '--dry-run') args.dryRun = true;
     else if (token === '--export-only') args.exportOnly = true;
     else if (token === '--pg-no-verify') args.pgNoVerify = true;
+    else if (token === '--no-snapshot') args.noSnapshot = true;
     else if (token === '--file' && argv[i + 1]) args.file = argv[++i];
     else if (token === '--sql-dir' && argv[i + 1]) args.sqlDir = argv[++i];
+    else if (token === '--pg-dump' && argv[i + 1]) args.pgDump = argv[++i];
     else if (token === '--out' && argv[i + 1]) args.out = argv[++i];
     else if (token === '--pg-url' && argv[i + 1]) args.pgUrl = argv[++i];
     else if (token === '--pg-ca' && argv[i + 1]) args.pgCa = argv[++i];
@@ -1005,14 +1010,483 @@ async function importPostgresBundleToMysql(pool, rawBundle, { dryRun = false } =
   }
 }
 
+function decodePgCopyField(raw) {
+  if (raw === '\\N') return null;
+  if (!raw.includes('\\')) return raw;
+  let out = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch !== '\\' || i + 1 >= raw.length) {
+      out += ch;
+      continue;
+    }
+    const next = raw[++i];
+    if (next === 'n') out += '\n';
+    else if (next === 'r') out += '\r';
+    else if (next === 't') out += '\t';
+    else if (next === 'b') out += '\b';
+    else if (next === 'f') out += '\f';
+    else if (next === 'v') out += '\v';
+    else if (next === '\\') out += '\\';
+    else if (next === 'x' && /^[0-9a-fA-F]{2}/.test(raw.slice(i + 1, i + 3))) {
+      out += String.fromCharCode(parseInt(raw.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else if (/^[0-7]/.test(next)) {
+      let oct = next;
+      if (i + 1 < raw.length && /^[0-7]/.test(raw[i + 1])) oct += raw[++i];
+      if (i + 1 < raw.length && /^[0-7]/.test(raw[i + 1])) oct += raw[++i];
+      out += String.fromCharCode(parseInt(oct, 8));
+    } else {
+      out += next;
+    }
+  }
+  return out;
+}
+
+function parsePgCopyHeader(line) {
+  const m = line.match(/^COPY\s+(?:(?:"([^"]+)"|([a-zA-Z0-9_$]+))\.)?(?:"([^"]+)"|([a-zA-Z0-9_$]+))\s*\(([^)]+)\)\s+FROM\s+stdin;\s*$/i);
+  if (!m) return null;
+  const schema = (m[1] || m[2] || 'public').toLowerCase();
+  const table = (m[3] || m[4] || '').toLowerCase();
+  const columns = m[5]
+    .split(',')
+    .map(c => c.trim().replace(/^"(.*)"$/, '$1').replace(/""/g, '"'));
+  return { schema, table, columns };
+}
+
+/**
+ * Streams a PostgreSQL `pg_dump` data file (`COPY ... FROM stdin;`) line-by-line
+ * without buffering large history tables (e.g. 125+ MB) in memory.
+ */
+async function streamPgCopyDump(filePath, onRow) {
+  const resolved = path.resolve(filePath);
+  if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) {
+    throw new Error(`PostgreSQL dump file not found: ${resolved}`);
+  }
+  const input = fs.createReadStream(resolved, { encoding: 'utf8', highWaterMark: 256 * 1024 });
+  const rl = readline.createInterface({ input, crlfDelay: Infinity });
+  let active = null;
+  try {
+    for await (const line of rl) {
+      if (!active) {
+        if (line.startsWith('COPY ') || line.startsWith('copy ')) {
+          active = parsePgCopyHeader(line);
+        }
+        continue;
+      }
+      if (line === '\\.') {
+        active = null;
+        continue;
+      }
+      const parts = line.split('\t');
+      const row = {};
+      for (let i = 0; i < active.columns.length; i++) {
+        row[active.columns[i]] = i < parts.length ? decodePgCopyField(parts[i]) : null;
+      }
+      await onRow(active.schema, active.table, row, Buffer.byteLength(line, 'utf8'));
+    }
+  } finally {
+    rl.close();
+    input.destroy();
+  }
+}
+
+async function importPgDumpStreamToMysql(pool, dumpFilePath, { dryRun = false } = {}) {
+  const validated = {
+    companies: 0,
+    history: 0,
+    pinKeys: 0,
+    pinAccess: 0,
+    personalAccounts: 0,
+    personalCompanies: 0,
+    personalHistory: 0,
+    viewLinks: 0,
+    auditLog: 0,
+    users: 0,
+    warnings: []
+  };
+  const ignoredTables = {};
+  const knownCompanyIds = new Set();
+  const knownPinIds = new Set();
+  const knownAccountIds = new Set();
+  let maxRowBytes = 0;
+
+  const isTargetSchema = (schema, table) =>
+    schema === 'rackmap' || (schema === 'auth' && table === 'users') || schema === 'public';
+
+  if (dryRun) {
+    let orphanHistory = 0;
+    // Pass 1: validate core tables & collect parent IDs
+    await streamPgCopyDump(dumpFilePath, async (schema, table, row, bytes) => {
+      if (!isTargetSchema(schema, table) || IGNORED_SQL_TABLES.has(table)) {
+        const key = `${schema}.${table}`;
+        ignoredTables[key] = (ignoredTables[key] || 0) + 1;
+        return;
+      }
+      if (bytes > maxRowBytes) maxRowBytes = bytes;
+      if (table === 'companies') {
+        const body = parseJson(row.body);
+        D.validate(body);
+        if (typeof row.id !== 'string' || !/^[\w-]{1,80}$/.test(row.id)) throw new Error(`Invalid company id: ${row.id}`);
+        if (!Number.isInteger(Number(row.revision)) || Number(row.revision) < 0) throw new Error(`Invalid revision for ${row.id}`);
+        knownCompanyIds.add(row.id);
+        validated.companies++;
+      } else if (table === 'pin_keys') {
+        knownPinIds.add(row.id);
+        validated.pinKeys++;
+      } else if (table === 'personal_accounts') {
+        if (!row.user_id || !row.email) throw new Error('Invalid personal_accounts row');
+        knownAccountIds.add(row.user_id);
+        validated.personalAccounts++;
+      } else if (table === 'personal_companies') {
+        const body = parseJson(row.body);
+        D.validate(body);
+        validated.personalCompanies++;
+      } else if (table === 'view_links') {
+        validated.viewLinks++;
+      } else if (table === 'audit_log') {
+        validated.auditLog++;
+      } else if (table === 'users') {
+        if (mapSupabaseAuthUserRow(row)) validated.users++;
+      }
+    });
+    // Pass 2: validate dependent tables (company_history, personal_history, pin_company_access)
+    await streamPgCopyDump(dumpFilePath, async (schema, table, row, bytes) => {
+      if (!isTargetSchema(schema, table)) return;
+      if (bytes > maxRowBytes) maxRowBytes = bytes;
+      if (table === 'company_history') {
+        const body = parseJson(row.body);
+        if (!body || typeof body !== 'object' || !Array.isArray(body.floors)) {
+          throw new Error(`Invalid JSON body in company_history for ${row.company_id}@${row.revision}`);
+        }
+        if (!knownCompanyIds.has(row.company_id)) {
+          orphanHistory++;
+          return;
+        }
+        try {
+          D.validate(body);
+        } catch (err) {
+          validated.warnings.push(`Legacy history revision ${row.company_id}@${row.revision}: ${err.message}`);
+        }
+        validated.history++;
+      } else if (table === 'personal_history') {
+        const body = parseJson(row.body);
+        if (!body || typeof body !== 'object' || !Array.isArray(body.floors)) {
+          throw new Error(`Invalid JSON body in personal_history for ${row.user_id}`);
+        }
+        if (knownAccountIds.has(row.user_id)) validated.personalHistory++;
+      } else if (table === 'pin_company_access') {
+        if (knownPinIds.has(row.pin_id) && knownCompanyIds.has(row.company_id)) {
+          validated.pinAccess++;
+        }
+      }
+    });
+    if (orphanHistory > 0) {
+      validated.warnings.push(`Skipped ${orphanHistory} orphan company_history row(s) referencing deleted companies`);
+    }
+    return { dryRun: true, validated, maxRowBytes, ignoredTables, inserted: {} };
+  }
+
+  // Real streaming import into MySQL:
+  // Pass 1 runs core tables atomically inside a transaction with post-write JSON verification.
+  // Pass 2 streams dependent history/access rows individually so 125+ MB history never blows LVE RAM or InnoDB log size.
+  const inserted = {
+    companies: 0,
+    companiesReplacedEmpty: 0,
+    history: 0,
+    pinKeys: 0,
+    pinAccess: 0,
+    personalAccounts: 0,
+    personalCompanies: 0,
+    personalHistory: 0,
+    viewLinks: 0,
+    auditLog: 0,
+    users: 0
+  };
+
+  const importedCompanySnapshots = [];
+  const conn = await pool.getConnection();
+  try {
+    // Check MySQL max_allowed_packet if available
+    let maxAllowedPacket = 0;
+    try {
+      const [pktRows] = await conn.query("SHOW VARIABLES LIKE 'max_allowed_packet'");
+      if (Array.isArray(pktRows) && pktRows[0]?.Value) {
+        maxAllowedPacket = Number(pktRows[0].Value) || 0;
+      }
+    } catch {
+      maxAllowedPacket = 0;
+    }
+
+    await conn.beginTransaction();
+
+    const existingAuditKeys = new Set();
+    const [existingAudit] = await conn.query('SELECT created_at, space, actor, action, target FROM audit_log');
+    if (Array.isArray(existingAudit)) {
+      for (const r of existingAudit) {
+        const ts = parsePgTimestamp(r.created_at).getTime();
+        existingAuditKeys.add(`${ts}|${r.space}|${r.actor}|${r.action}|${r.target}`);
+      }
+    }
+
+    const now = Date.now();
+    await streamPgCopyDump(dumpFilePath, async (schema, table, row, bytes) => {
+      if (!isTargetSchema(schema, table) || IGNORED_SQL_TABLES.has(table)) {
+        const key = `${schema}.${table}`;
+        ignoredTables[key] = (ignoredTables[key] || 0) + 1;
+        return;
+      }
+      if (bytes > maxRowBytes) maxRowBytes = bytes;
+      if (maxAllowedPacket > 0 && bytes > maxAllowedPacket * 0.9) {
+        throw new Error(
+          `Row in ${schema}.${table} (${bytes} bytes) exceeds MySQL max_allowed_packet (${maxAllowedPacket} bytes)`
+        );
+      }
+
+      if (table === 'pin_session_config') {
+        if (typeof row.secret === 'string' && row.secret.length >= 32) {
+          await conn.query('INSERT IGNORE INTO pin_session_config(singleton, secret) VALUES(1, ?)', [row.secret]);
+        }
+      } else if (table === 'companies') {
+        const body = parseJson(row.body);
+        D.validate(body);
+        const rev = Number(row.revision);
+        const [rows] = await conn.query('SELECT revision, body FROM companies WHERE id = ? FOR UPDATE', [row.id]);
+        if (rows.length) {
+          const same = Number(rows[0].revision) === rev && isDeepStrictEqual(parseJson(rows[0].body), body);
+          if (!same) {
+            if (row.id === 'default' && isEmptyPlaceholderCompany(rows[0])) {
+              const meta = extractMeta(body);
+              await conn.query(
+                'UPDATE companies SET revision = ?, company_name = ?, company_name_key = ?, floor_count = ?, body = ? WHERE id = ?',
+                [rev, meta.companyName, meta.companyNameKey, meta.floorCount, JSON.stringify(body), row.id]
+              );
+              inserted.companiesReplacedEmpty++;
+            } else {
+              throw new Error(`Conflict on existing company "${row.id}"; rolled back`);
+            }
+          }
+        } else {
+          const meta = extractMeta(body);
+          await conn.query(
+            'INSERT INTO companies(id, revision, company_name, company_name_key, floor_count, body, created_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
+            [row.id, rev, meta.companyName, meta.companyNameKey, meta.floorCount, JSON.stringify(body), parsePgTimestamp(row.created_at)]
+          );
+          inserted.companies++;
+        }
+        knownCompanyIds.add(row.id);
+        importedCompanySnapshots.push({ id: row.id, revision: rev, body });
+        validated.companies++;
+      } else if (table === 'pin_keys') {
+        knownPinIds.add(row.id);
+        const enabled = row.enabled === 'f' || row.enabled === false || row.enabled === 'false' || row.enabled === 0 ? 0 : 1;
+        const [res] = await conn.query(
+          'INSERT IGNORE INTO pin_keys(id, label, pin_hash, role, enabled, created_at, updated_at) VALUES(?, ?, ?, ?, ?, ?, ?)',
+          [
+            row.id,
+            String(row.label || 'PIN').slice(0, 120),
+            row.pin_hash,
+            row.role === 'admin' ? 'admin' : 'user',
+            enabled,
+            parsePgTimestamp(row.created_at),
+            parsePgTimestamp(row.updated_at)
+          ]
+        );
+        if (res.affectedRows > 0) inserted.pinKeys++;
+        validated.pinKeys++;
+      } else if (table === 'personal_accounts') {
+        const email = String(row.email).trim().toLowerCase().slice(0, 191);
+        const username = String(row.username || '').trim().slice(0, 80);
+        const usernameKey = username ? username.toLowerCase() : null;
+        const createdAt = parsePgTimestamp(row.created_at);
+        const [res] = await conn.query(
+          'INSERT IGNORE INTO personal_accounts(user_id, email, pin_hash, full_name, phone, username, username_key, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?)',
+          [row.user_id, email, row.pin_hash, String(row.full_name || '').slice(0, 200), String(row.phone || '').slice(0, 60), username, usernameKey, createdAt]
+        );
+        if (res.affectedRows > 0) inserted.personalAccounts++;
+        const lockedHash = 'locked$' + randomBytes(24).toString('hex');
+        const [uRes] = await conn.query(
+          "INSERT IGNORE INTO users(id, email, username, password_hash, full_name, phone, role, team_access, is_active, email_verified, created_at) VALUES(?, ?, ?, ?, ?, ?, 'personal', 0, 1, 1, ?)",
+          [row.user_id, email, usernameKey, lockedHash, String(row.full_name || '').slice(0, 200), String(row.phone || '').slice(0, 60), createdAt]
+        );
+        if (uRes.affectedRows > 0) inserted.users++;
+        knownAccountIds.add(row.user_id);
+        validated.personalAccounts++;
+      } else if (table === 'personal_companies') {
+        const body = parseJson(row.body);
+        D.validate(body);
+        const rev = Number(row.revision);
+        const [rows] = await conn.query(
+          'SELECT revision, body FROM personal_companies WHERE user_id = ? AND id = ? FOR UPDATE',
+          [row.user_id, row.id]
+        );
+        if (rows.length) {
+          if (Number(rows[0].revision) !== rev || !isDeepStrictEqual(parseJson(rows[0].body), body)) {
+            throw new Error(`Conflict on personal company "${row.id}" for user "${row.user_id}"; rolled back`);
+          }
+        } else {
+          const meta = extractMeta(body);
+          await conn.query(
+            'INSERT INTO personal_companies(user_id, id, revision, company_name, company_name_key, floor_count, body) VALUES(?, ?, ?, ?, ?, ?, ?)',
+            [row.user_id, row.id, rev, meta.companyName, meta.companyNameKey, meta.floorCount, JSON.stringify(body)]
+          );
+          inserted.personalCompanies++;
+        }
+        validated.personalCompanies++;
+      } else if (table === 'users') {
+        const u = mapSupabaseAuthUserRow(row);
+        if (u) {
+          const [res] = await conn.query(
+            'INSERT IGNORE INTO users(id, email, username, password_hash, full_name, phone, role, team_access, is_active, email_verified, created_at) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+            [
+              u.id,
+              u.email.slice(0, 191),
+              u.username ? u.username.toLowerCase().slice(0, 80) : null,
+              u.password_hash,
+              u.full_name.slice(0, 200),
+              u.phone.slice(0, 60),
+              u.role,
+              u.team_access ? 1 : 0,
+              u.is_active ? 1 : 0,
+              parsePgTimestamp(u.created_at)
+            ]
+          );
+          if (res.affectedRows > 0) inserted.users++;
+          validated.users++;
+        }
+      } else if (table === 'view_links') {
+        validated.viewLinks++;
+        if (Number(row.expires_at) > now) {
+          const b64 = row.pdf_base64 || decodePgByteaBase64(row.pdf);
+          const pdfBuf = b64 ? Buffer.from(b64, 'base64') : null;
+          if (pdfBuf && pdfBuf.length) {
+            const [res] = await conn.query(
+              'INSERT IGNORE INTO view_links(token, scope, company_id, title, created_at, expires_at, pdf) VALUES(?, ?, ?, ?, ?, ?, ?)',
+              [row.token, row.scope, row.company_id, String(row.title || '').slice(0, 500), Number(row.created_at), Number(row.expires_at), pdfBuf]
+            );
+            if (res.affectedRows > 0) inserted.viewLinks++;
+          }
+        }
+      } else if (table === 'audit_log') {
+        validated.auditLog++;
+        const createdAt = parsePgTimestamp(row.created_at);
+        const space = row.space === 'account' ? 'account' : 'shared';
+        const owner = String(row.owner || '').slice(0, 128);
+        const actor = String(row.actor || '').slice(0, 200);
+        const ip = String(row.ip || '').slice(0, 100);
+        const action = String(row.action || '').slice(0, 100);
+        const target = String(row.target || '').slice(0, 200);
+        const key = `${createdAt.getTime()}|${space}|${actor}|${action}|${target}`;
+        if (!existingAuditKeys.has(key)) {
+          existingAuditKeys.add(key);
+          await conn.query(
+            'INSERT INTO audit_log(created_at, space, owner, actor, ip, action, target) VALUES(?, ?, ?, ?, ?, ?, ?)',
+            [createdAt, space, owner, actor, ip, action, target]
+          );
+          inserted.auditLog++;
+        }
+      }
+    });
+
+    // Post-write JSON deep-equality verification for every imported company before commit
+    for (const c of importedCompanySnapshots) {
+      const [rows] = await conn.query('SELECT revision, body FROM companies WHERE id = ? LIMIT 1', [c.id]);
+      if (!rows[0] || Number(rows[0].revision) !== c.revision || !isDeepStrictEqual(parseJson(rows[0].body), c.body)) {
+        throw new Error(`Post-import verification failed for company "${c.id}"`);
+      }
+    }
+
+    await conn.commit();
+
+    // Pass 2: stream dependent tables (pin_company_access, company_history, personal_history)
+    // row-by-row so large history dumps (125+ MB) stay low-memory and resumable.
+    await streamPgCopyDump(dumpFilePath, async (schema, table, row, bytes) => {
+      if (!isTargetSchema(schema, table)) return;
+      if (bytes > maxRowBytes) maxRowBytes = bytes;
+      if (table === 'pin_company_access') {
+        if (!knownPinIds.has(row.pin_id) || !knownCompanyIds.has(row.company_id)) return;
+        const [res] = await conn.query(
+          'INSERT IGNORE INTO pin_company_access(pin_id, company_id) VALUES(?, ?)',
+          [row.pin_id, row.company_id]
+        );
+        if (res.affectedRows > 0) inserted.pinAccess++;
+        validated.pinAccess++;
+      } else if (table === 'company_history') {
+        if (!knownCompanyIds.has(row.company_id)) return;
+        const body = parseJson(row.body);
+        if (!body || typeof body !== 'object' || !Array.isArray(body.floors)) {
+          throw new Error(`Invalid JSON body in company_history for ${row.company_id}@${row.revision}`);
+        }
+        const rev = Number(row.revision);
+        const [rows] = await conn.query(
+          'SELECT revision FROM company_history WHERE company_id = ? AND revision = ? LIMIT 1',
+          [row.company_id, rev]
+        );
+        if (!rows.length) {
+          await conn.query(
+            'INSERT INTO company_history(company_id, revision, saved_at, body) VALUES(?, ?, ?, ?)',
+            [row.company_id, rev, parsePgTimestamp(row.saved_at), JSON.stringify(body)]
+          );
+          inserted.history++;
+        }
+        validated.history++;
+      } else if (table === 'personal_history') {
+        if (!knownAccountIds.has(row.user_id)) return;
+        const body = parseJson(row.body);
+        if (!body || typeof body !== 'object' || !Array.isArray(body.floors)) {
+          throw new Error(`Invalid JSON body in personal_history for ${row.user_id}`);
+        }
+        const rev = Number(row.revision);
+        const [rows] = await conn.query(
+          'SELECT revision FROM personal_history WHERE user_id = ? AND company_id = ? AND revision = ? LIMIT 1',
+          [row.user_id, row.company_id, rev]
+        );
+        if (!rows.length) {
+          await conn.query(
+            'INSERT INTO personal_history(user_id, company_id, revision, saved_at, body) VALUES(?, ?, ?, ?, ?)',
+            [row.user_id, row.company_id, rev, parsePgTimestamp(row.saved_at), JSON.stringify(body)]
+          );
+          inserted.personalHistory++;
+        }
+        validated.personalHistory++;
+      }
+    });
+
+    return { dryRun: false, validated, maxRowBytes, ignoredTables, inserted };
+  } catch (error) {
+    await conn.rollback().catch(() => {});
+    throw error;
+  } finally {
+    conn.release();
+  }
+}
+
 async function main() {
   envConfig.loadDefaultEnv();
   const args = parseArgs(process.argv.slice(2));
   const pgUrl = args.pgUrl || process.env.SOURCE_POSTGRES_URL || '';
-  if (!args.file && !args.sqlDir && !pgUrl) {
+  if (!args.file && !args.sqlDir && !args.pgDump && !pgUrl) {
     throw new Error(
-      'Usage: npm run db:import-postgres -- (--sql-dir <dir> | --file export.json | --pg-url postgresql://...) [--export-only --out backup.json] [--dry-run] [--pg-no-verify]'
+      'Usage: npm run db:import-postgres -- (--pg-dump data.sql | --sql-dir <dir> | --file export.json | --pg-url postgresql://...) [--export-only --out backup.json] [--dry-run] [--no-snapshot] [--pg-no-verify]'
     );
+  }
+
+  // Streaming pg_dump COPY mode (recommended for large 100+ MB Supabase dumps on shared cPanel)
+  if (args.pgDump) {
+    if (args.dryRun) {
+      const result = await importPgDumpStreamToMysql(null, args.pgDump, { dryRun: true });
+      console.log(JSON.stringify({ ok: true, mode: 'pg-dump-stream', ...result }, null, 2));
+      return;
+    }
+    const pool = createPool();
+    try {
+      await runMigrations(pool);
+      const result = await importPgDumpStreamToMysql(pool, args.pgDump, { dryRun: false });
+      console.log(JSON.stringify({ ok: true, mode: 'pg-dump-stream', ...result }, null, 2));
+    } finally {
+      await pool.end();
+    }
+    return;
   }
 
   let bundle;
@@ -1042,16 +1516,19 @@ async function main() {
     return;
   }
 
-  const snapshotDir = args.snapshotDir || path.join(os.homedir(), '.patchpanel', 'pg-import-snapshots');
-  fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
-  const snapshotPath = path.join(snapshotDir, `pg-import-${Date.now()}.json`);
-  fs.writeFileSync(snapshotPath, JSON.stringify(bundle), { flag: 'wx', mode: 0o600 });
+  let snapshotPath = null;
+  if (!args.noSnapshot) {
+    const snapshotDir = args.snapshotDir || path.join(os.homedir(), '.patchpanel', 'pg-import-snapshots');
+    fs.mkdirSync(snapshotDir, { recursive: true, mode: 0o700 });
+    snapshotPath = path.join(snapshotDir, `pg-import-${Date.now()}.json`);
+    fs.writeFileSync(snapshotPath, JSON.stringify(bundle), { flag: 'wx', mode: 0o600 });
+  }
 
   const pool = createPool();
   try {
     await runMigrations(pool);
     const result = await importPostgresBundleToMysql(pool, bundle, { dryRun: false });
-    console.log(JSON.stringify({ ok: true, snapshot: snapshotPath, ...(sqlMeta || {}), ...result }, null, 2));
+    console.log(JSON.stringify({ ok: true, ...(snapshotPath ? { snapshot: snapshotPath } : {}), ...(sqlMeta || {}), ...result }, null, 2));
   } finally {
     await pool.end();
   }
@@ -1067,6 +1544,10 @@ if (require.main === module) {
 module.exports = {
   parsePgTimestamp,
   parsePgInsertSql,
+  decodePgCopyField,
+  parsePgCopyHeader,
+  streamPgCopyDump,
+  importPgDumpStreamToMysql,
   readFromSqlDir,
   normalizePgBundle,
   validateBundle,

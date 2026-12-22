@@ -16,6 +16,10 @@ test-output/
 *.sql.gz
 *.sql.bak
 *_rows.sql
+supabase-*.sql
+*-data.sql
+*-schema.sql
+*-roles.sql
 *.tar.gz
 *.zip
 *.log
