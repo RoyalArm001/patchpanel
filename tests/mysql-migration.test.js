@@ -248,7 +248,28 @@ test('PostgreSQL-to-MySQL import validates bundles, supports dry-run, imports at
   assert.equal(imported.inserted.personalAccounts, 1);
   assert.equal(imported.inserted.viewLinks, 1);
 
-  // Conflict rolls back cleanly
+  // Replacing untouched empty default placeholder succeeds cleanly
+  storedCompanies.set('default', { revision: 0, body: JSON.stringify(D.empty()) });
+  const defaultBundle = {
+    format: 'patchpanel-pg-export',
+    version: 1,
+    companies: [{ id: 'default', revision: 2, body: { ...D.empty(), company: 'Imported HQ' } }],
+    history: []
+  };
+  const updateConn = {
+    ...conn,
+    async query(sql, params) {
+      if (sql.startsWith('UPDATE companies SET')) {
+        storedCompanies.set(params[5], { revision: params[0], body: params[4] });
+        return [{ affectedRows: 1 }];
+      }
+      return conn.query(sql, params);
+    }
+  };
+  const replaced = await pgImport.importPostgresBundleToMysql({ getConnection: async () => updateConn }, defaultBundle);
+  assert.equal(replaced.inserted.companiesReplacedEmpty, 1);
+
+  // Conflict on non-empty company rolls back cleanly
   storedCompanies.set('branch-1', { revision: 99, body: JSON.stringify({ ...D.empty(), company: 'Different' }) });
   committed = false;
   rolledBack = false;
