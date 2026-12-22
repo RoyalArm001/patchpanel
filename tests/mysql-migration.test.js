@@ -366,3 +366,40 @@ test('env-config validates required production MySQL variables and respects APP_
   assert.equal(ready.accountEnabled, true);
   assert.equal(ready.personalAccountEnabled, true);
 });
+
+test('new-start.js boots gracefully on Passenger even before .env DB credentials are configured', async t => {
+  const server = startServer({
+    listen: false,
+    noSignals: true,
+    cloud: true,
+    enableBackupTimer: false,
+    env: { NODE_ENV: 'production', APP_URL: 'https://phachpanel.smarttechllc.am' }
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(r => server.close(r));
+  });
+  const base = 'http://127.0.0.1:' + server.address().port;
+
+  const healthRes = await fetch(base + '/api/health');
+  assert.equal(healthRes.status, 503);
+  const health = await healthRes.json();
+  assert.equal(health.database, 'not_configured');
+  assert.ok(Array.isArray(health.missing) && health.missing.includes('DB_NAME'));
+
+  const cfgRes = await fetch(base + '/api/config');
+  assert.equal(cfgRes.status, 200);
+  const cfg = await cfgRes.json();
+  assert.equal(cfg.setupRequired, true);
+
+  const indexRes = await fetch(base + '/');
+  assert.equal(indexRes.status, 200);
+});
+
+test('public-files resolves pdfkit, pdfjs-dist and exceljs via Node module resolution', () => {
+  const { publicFiles } = require('../src/server/public-files');
+  for (const key of ['/pdfkit.js', '/pdfjs/pdf.mjs', '/pdfjs/pdf.worker.mjs', '/exceljs.min.js', '/index.html']) {
+    assert.ok(publicFiles[key] && fs.existsSync(publicFiles[key]), `Missing public file for ${key}`);
+  }
+});

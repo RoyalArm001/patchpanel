@@ -45,9 +45,28 @@ function createApp(options = {}) {
   const maxStateBytes = cloud
     ? Math.max(1024 * 1024, Math.min(24 * 1024 * 1024, Number(env.MAX_STATE_BYTES) || 16 * 1024 * 1024))
     : 24 * 1024 * 1024;
+  const mysqlReady = !cloud || Boolean(options.store) || envConfig.isMysqlConfigured(env);
   const store =
     options.store ||
-    (cloud ? require('./mysql-store').openMysqlStore({ env }) : require('./local-repository').openLocalRepository(options));
+    (cloud
+      ? mysqlReady
+        ? require('./mysql-store').openMysqlStore({ env })
+        : {
+            cloud: true,
+            engine: 'mysql',
+            unconfigured: true,
+            directory: 'MySQL',
+            database: 'MySQL (not configured)',
+            backups: '',
+            ping: async () => ({ ok: false, notConfigured: true }),
+            list: async () => [],
+            read: async () => null,
+            pinEnabled: async () => false,
+            pinAttempt: async () => 1,
+            pinReset: async () => {},
+            close() {}
+          }
+      : require('./local-repository').openLocalRepository(options));
 
   const viewLinks = require('./view-links').createViewLinks(store);
   const security = require('./security-store').securityStore(store);
@@ -219,11 +238,13 @@ function createApp(options = {}) {
         const started = Date.now();
         let dbOk = true;
         let schemaVersion = null;
+        let notConfigured = false;
         try {
           if (typeof store.ping === 'function') {
             const pingResult = await store.ping();
             dbOk = Boolean(pingResult?.ok);
             schemaVersion = pingResult?.schemaVersion ?? null;
+            notConfigured = Boolean(pingResult?.notConfigured);
           } else if (store.pool) {
             await store.pool.query('SELECT 1');
           } else if (store.db) {
@@ -232,11 +253,13 @@ function createApp(options = {}) {
         } catch {
           dbOk = false;
         }
+        const cfgCheck = cloud && !options.store ? envConfig.publicConfig(env) : null;
         const payload = {
           status: dbOk ? 'ok' : 'degraded',
           service: 'patchpanel',
           storage: store.engine || (cloud ? 'mysql' : 'sqlite'),
-          database: dbOk ? 'connected' : 'unreachable',
+          database: dbOk ? 'connected' : notConfigured ? 'not_configured' : 'unreachable',
+          ...(notConfigured && cfgCheck?.missing?.length ? { missing: cfgCheck.missing } : {}),
           ...(schemaVersion !== null ? { schemaVersion } : {}),
           latencyMs: Date.now() - started,
           uptimeSeconds: Math.floor(process.uptime()),
@@ -269,7 +292,7 @@ function createApp(options = {}) {
       }
 
       if (url.pathname === '/api/config') {
-        const cfg = cloud ? envConfig.publicConfig(env) : null;
+        const cfg = cloud && !options.store ? envConfig.publicConfig(env) : null;
         const pinReady = !!pinAuth && (await pinAuth.enabled());
         return json(res, 200, {
           cloud,
@@ -279,8 +302,8 @@ function createApp(options = {}) {
           accountEnabled: !!accountAuth,
           personalAccountEnabled: !!accounts && !!personalAuth,
           maxStateBytes,
-          setupRequired: false,
-          missing: cfg && !options.store ? cfg.missing : []
+          setupRequired: Boolean(cfg?.setupRequired),
+          missing: cfg ? cfg.missing : []
         });
       }
 

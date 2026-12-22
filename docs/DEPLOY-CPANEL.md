@@ -115,7 +115,24 @@ npm ci --omit=dev
 
 ## 6. Initialize MySQL Schema, Admin Account & PINs
 
-Activate the cPanel Node.js 24 environment in **cPanel → Terminal** or SSH:
+### Fast Automated Setup (Recommended on cPanel Terminal)
+
+`scripts/cpanel-setup.sh` automatically finds Node.js 24 (across `~/nodevenv`, `/opt/alt/alt-nodejs24`, and `/opt/cpanel/ea-nodejs24`), generates `SESSION_SECRET` if empty, installs dependencies if needed, applies MySQL migrations, verifies backup locks, runs `npm run doctor`, restarts Passenger, and probes `/api/health`:
+
+```bash
+cd ~/repositories/patchpanel
+bash scripts/cpanel-setup.sh
+
+# Create an independent team administrator account (password >= 12 chars)
+bash scripts/cpanel-exec.sh npm run user:create -- --email admin@smarttechllc.am --username admin --name "System Admin" --role admin --team --password "REPLACE_WITH_STRONG_PASSWORD"
+
+# Provision team PINs (first PIN becomes Admin PIN; codes written to ~/.patchpanel/pins/)
+bash scripts/cpanel-exec.sh npm run pin:cloud -- --count 3 --admin
+```
+
+### Manual Commands (Inside Virtual Environment)
+
+Activate the cPanel Node.js 24 environment in **cPanel → Terminal** or SSH (use the exact `source` line displayed in **Setup Node.js App → Edit**):
 
 ```bash
 source ~/nodevenv/repositories/patchpanel/24/bin/activate
@@ -198,7 +215,7 @@ The application captures automatic hourly MySQL snapshots (with 72-hour retentio
 For reliable scheduling even when Passenger idles the app, add a **cPanel → Cron Jobs** entry running every hour (`0 * * * *`):
 
 ```bash
-0 * * * * /bin/bash -lc 'source $HOME/nodevenv/repositories/patchpanel/24/bin/activate && cd $HOME/repositories/patchpanel && npm run backup:capture >> $HOME/logs/patchpanel-backup.log 2>&1'
+0 * * * * /bin/bash $HOME/repositories/patchpanel/scripts/cpanel-exec.sh npm run backup:capture >> $HOME/logs/patchpanel-backup.log 2>&1
 ```
 
 Verify backup tables and advisory lock behavior:
