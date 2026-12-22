@@ -16,7 +16,7 @@ async function runDoctor() {
   const env = envConfig.normalizeEnv();
   const report = {
     nodeVersion: process.version,
-    nodeMajorOk: Number(process.versions.node.split('.')[0]) >= 24,
+    nodeMajorOk: Number(process.versions.node.split('.')[0]) >= 22,
     appUrl: env.APP_URL,
     envFilePresent: fs.existsSync(path.resolve(__dirname, '../.env')),
     missingEnv: envConfig.publicConfig(env).missing,

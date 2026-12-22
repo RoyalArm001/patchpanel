@@ -13,8 +13,10 @@ for candidate in \
   "$HOME"/nodevenv/repositories/patchpanel/*/bin/activate \
   "$HOME"/nodevenv/patchpanel/*/bin/activate; do
   if [ -f "$candidate" ]; then
+    set +u
     # shellcheck disable=SC1090
     source "$candidate"
+    set -u
     ACTIVATED="$candidate"
     break
   fi
@@ -103,7 +105,13 @@ if curl -fsS --max-time 15 "${APP_URL_VAL%/}/api/health"; then
   echo "==> SUCCESS: Patch Panel is live and healthy on ${APP_URL_VAL}"
 else
   echo ""
-  echo "WARNING: Local doctor passed, but public ${APP_URL_VAL%/}/api/health did not answer 200 yet."
+  echo "WARNING: Local doctor passed, but public ${APP_URL_VAL%/}/api/health did not return HTTP 200."
+  echo "--- Public response details ---"
+  curl -sS -i --max-time 15 "${APP_URL_VAL%/}/api/health" | head -n 25 || true
+  if [ -f "$APP_DIR/stderr.log" ]; then
+    echo "--- Last 20 lines of stderr.log ---"
+    tail -n 20 "$APP_DIR/stderr.log" || true
+  fi
   echo "Verify cPanel -> Setup Node.js App (Application root: repositories/patchpanel, Startup file: new-start.js) and click Restart."
   exit 1
 fi

@@ -9,8 +9,10 @@ for candidate in \
   "$HOME"/nodevenv/repositories/patchpanel/*/bin/activate \
   "$HOME"/nodevenv/patchpanel/*/bin/activate; do
   if [ -f "$candidate" ]; then
+    set +u
     # shellcheck disable=SC1090
     source "$candidate"
+    set -u
     break
   fi
 done
