@@ -1,0 +1,67 @@
+-- Migration 001: Core MySQL/MariaDB schema for Patch Panel projects, history and PIN access
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INT PRIMARY KEY,
+  name VARCHAR(255) NOT NULL,
+  applied_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS companies (
+  id VARCHAR(80) PRIMARY KEY,
+  revision INT NOT NULL DEFAULT 0,
+  company_name VARCHAR(255) NOT NULL DEFAULT '',
+  company_name_key VARCHAR(191) NULL,
+  floor_count INT NOT NULL DEFAULT 0,
+  body LONGTEXT NOT NULL,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  UNIQUE KEY uq_companies_name_key (company_name_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC;
+
+CREATE TABLE IF NOT EXISTS company_history (
+  company_id VARCHAR(80) NOT NULL,
+  revision INT NOT NULL,
+  saved_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  body LONGTEXT NOT NULL,
+  PRIMARY KEY (company_id, revision),
+  CONSTRAINT fk_company_history_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC;
+
+CREATE TABLE IF NOT EXISTS pin_session_config (
+  singleton TINYINT(1) PRIMARY KEY DEFAULT 1,
+  secret VARCHAR(255) NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pin_keys (
+  id VARCHAR(64) PRIMARY KEY,
+  label VARCHAR(120) NOT NULL,
+  pin_hash VARCHAR(255) NOT NULL,
+  role ENUM('admin', 'user') NOT NULL DEFAULT 'user',
+  enabled TINYINT(1) NOT NULL DEFAULT 1,
+  created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pin_company_access (
+  pin_id VARCHAR(64) NOT NULL,
+  company_id VARCHAR(80) NOT NULL,
+  PRIMARY KEY (pin_id, company_id),
+  CONSTRAINT fk_pin_access_pin FOREIGN KEY (pin_id) REFERENCES pin_keys(id) ON DELETE CASCADE,
+  CONSTRAINT fk_pin_access_company FOREIGN KEY (company_id) REFERENCES companies(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS pin_attempts (
+  attempt_key VARCHAR(128) PRIMARY KEY,
+  attempts INT NOT NULL DEFAULT 1,
+  started_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+  INDEX idx_pin_attempts_started (started_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS active_pin_sessions (
+  namespace VARCHAR(64) NOT NULL,
+  actor VARCHAR(128) NOT NULL,
+  digest TEXT NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  PRIMARY KEY (namespace, actor)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=DYNAMIC;

@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /api/
+Disallow: /sw.js
+
+Sitemap: https://phachpanel.smarttechllc.am/sitemap.xml
