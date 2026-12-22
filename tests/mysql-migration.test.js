@@ -424,3 +424,82 @@ test('public-files resolves pdfkit, pdfjs-dist and exceljs via Node module resol
     assert.ok(publicFiles[key] && fs.existsSync(publicFiles[key]), `Missing public file for ${key}`);
   }
 });
+
+test('Supabase SQL dump parser handles INSERT rows, escaped quotes, UTF-8 JSON, timestamps and auth.users', async () => {
+  const os = require('node:os');
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'patchpanel-sql-import-'));
+  try {
+    const companyState = {
+      ...D.empty(),
+      company: "Սմարթ Թեք 'HQ' (Երևան)",
+      floors: [
+        {
+          id: 'fl-1',
+          name: '1-ին հարկ',
+          racks: []
+        }
+      ]
+    };
+    const jsonEscaped = JSON.stringify(companyState).replace(/'/g, "''");
+    const pinHash = await hashPin('1234567890');
+
+    fs.writeFileSync(
+      path.join(tmpDir, 'companies_rows.sql'),
+      `INSERT INTO rackmap.companies (id, revision, body, created_at) VALUES ('default', 4, '${jsonEscaped}'::jsonb, '2026-10-12 17:46:19.319+00');`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'company_history_rows.sql'),
+      `INSERT INTO "rackmap"."company_history" ("company_id", "revision", "saved_at", "body") VALUES ('default', 3, '2026-10-12 05:57:08.17+00', '${jsonEscaped}'), ('deleted-co', 1, '2026-10-11 00:00:00+00', '${jsonEscaped}');`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'pin_keys_rows.sql'),
+      `INSERT INTO rackmap.pin_keys (id, label, pin_hash, enabled, created_at, role, updated_at) VALUES ('pin-admin-1', 'Admin PIN', '${pinHash}', true, '2026-09-16 19:58:07.133675+00', 'admin', '2026-11-16 09:31:30.552569+00');`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'pin_company_access_rows.sql'),
+      `INSERT INTO rackmap.pin_company_access (pin_id, company_id) VALUES ('pin-admin-1', 'default'), ('pin-admin-1', 'deleted-co');`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'audit_log_rows.sql'),
+      `INSERT INTO rackmap.audit_log (id, created_at, space, owner, actor, ip, action, target) VALUES (1, '2026-10-10 16:33:01.007+00', 'shared', '', 'pin:pin-admin-1', '127.0.0.1', 'project.move', 'a -> b, (c)');`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'users_rows.sql'),
+      `INSERT INTO auth.users (id, email, encrypted_password, raw_user_meta_data, created_at, phone, deleted_at) VALUES ('0675eed9-b77d-4fb1-ab27-ca9be995bfe5', 'User@Example.com', '$2a$10$legacybcryptplaceholder', '{"username":"netadmin","full_name":"Net Admin","phone":"+374000001"}', '2026-09-10 04:21:28.972744+00', null, null);`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'schema_version_rows.sql'),
+      `INSERT INTO rackmap.schema_version (version) VALUES (1), (2);`
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, 'live_presence_rows.sql'),
+      `INSERT INTO rackmap.live_presence (scope, actor_id, client_id) VALUES ('shared', 'a', 'b');`
+    );
+
+    const { bundle, loadedFiles, ignoredFiles } = pgImport.readFromSqlDir(tmpDir);
+    assert.equal(bundle.companies.length, 1);
+    assert.equal(bundle.companies[0].body.company, "Սմարթ Թեք 'HQ' (Երևան)");
+    assert.equal(bundle.history.length, 2);
+    assert.equal(bundle.pin_keys.length, 1);
+    assert.equal(bundle.pin_keys[0].enabled, true);
+    assert.equal(bundle.audit_log.length, 1);
+    assert.equal(bundle.audit_log[0].target, 'a -> b, (c)');
+    assert.equal(bundle.users.length, 1);
+    assert.equal(bundle.users[0].email, 'user@example.com');
+    assert.equal(bundle.users[0].username, 'netadmin');
+    assert.equal(bundle.users[0].full_name, 'Net Admin');
+    assert.ok(bundle.users[0].password_hash.startsWith('locked$'));
+    assert.equal(loadedFiles.length, 6);
+    assert.equal(ignoredFiles.length, 2);
+
+    const ts = pgImport.parsePgTimestamp('2026-09-16 19:58:07.133675+00');
+    assert.equal(ts.toISOString(), '2026-09-16T19:58:07.133Z');
+
+    const summary = pgImport.validateBundle(bundle);
+    assert.equal(summary.companies, 1);
+    assert.equal(summary.history, 1);
+    assert.ok(summary.warnings.some(w => w.includes('orphan company_history')));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

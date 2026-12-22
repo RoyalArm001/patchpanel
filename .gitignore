@@ -15,6 +15,7 @@ test-output/
 *.sqlite-shm
 *.sql.gz
 *.sql.bak
+*_rows.sql
 *.tar.gz
 *.zip
 *.log
