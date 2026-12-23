@@ -10,7 +10,14 @@ test-output/
 .env.*
 !.env.example
 *.env
+*.sql
+!migrations/*.sql
+*.dump
+*.db
+*.db-wal
+*.db-shm
 *.sqlite
+*.sqlite3
 *.sqlite-wal
 *.sqlite-shm
 *.sql.gz

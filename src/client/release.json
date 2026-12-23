@@ -1,25 +1,53 @@
 {
-  "version": "6.0.9",
-  "date": "2026-11-06",
+  "version": "6.0.10",
+  "date": "2026-12-23",
   "hy": {
     "title": "Հավելվածը թարմացվել է",
     "changes": [
-      "Ուղղվել է քարտեզի PDF նախադիտումն ու ներբեռնումը խափանող սխալը։ Բեռնման ձախողումից հետո կարելի է կրկին փորձել՝ թարմացնելով նախադիտումը։"
+      "Վեբ հավելվածը պատրաստվել է անկախ MySQL/cPanel աշխատանքի համար։",
+      "Ուղղվել է CloudLinux Passenger մեկնարկը և ավելացվել է Git-ից ավտոմատ թարմացման աջակցություն։",
+      "Թարմացվել են փաստաթղթերը, լիցենզիայի և անվտանգության տեղեկությունները։"
     ]
   },
   "en": {
     "title": "App updated",
     "changes": [
-      "Fixed an error blocking map PDF previews and downloads. If loading fails, refresh the preview to try again."
+      "Prepared the web application for independent MySQL/cPanel hosting.",
+      "Fixed CloudLinux Passenger startup and added automatic Git update support.",
+      "Updated web app documentation, licensing, and security notices."
     ]
   },
   "ru": {
     "title": "Приложение обновлено",
     "changes": [
-      "Исправлена ошибка, мешавшая просмотру и скачиванию PDF карты. При сбое загрузки можно обновить предпросмотр и повторить попытку."
+      "Веб-приложение подготовлено для независимой работы с MySQL на cPanel.",
+      "Исправлен запуск CloudLinux Passenger и добавлено автоматическое обновление из Git.",
+      "Обновлены документация, лицензионные и security-уведомления."
     ]
   },
   "history": [
+    {
+      "version": "6.0.9",
+      "date": "2026-11-06",
+      "hy": {
+        "title": "Հավելվածը թարմացվել է",
+        "changes": [
+          "Ուղղվել է քարտեզի PDF նախադիտումն ու ներբեռնումը խափանող սխալը։ Բեռնման ձախողումից հետո կարելի է կրկին փորձել՝ թարմացնելով նախադիտումը։"
+        ]
+      },
+      "en": {
+        "title": "App updated",
+        "changes": [
+          "Fixed an error blocking map PDF previews and downloads. If loading fails, refresh the preview to try again."
+        ]
+      },
+      "ru": {
+        "title": "Приложение обновлено",
+        "changes": [
+          "Исправлена ошибка, мешавшая просмотру и скачиванию PDF карты. При сбое загрузки можно обновить предпросмотр и повторить попытку."
+        ]
+      }
+    },
     {
       "version": "6.0.8",
       "date": "2026-10-21",

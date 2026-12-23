@@ -2,7 +2,27 @@
   "name": "patchpanel",
   "version": "3.0.0",
   "private": true,
-  "description": "Independent LAN rack, patch panel, switch, VLAN and floor plan manager for cPanel with MySQL",
+  "description": "Independent LAN rack, patch panel, switch, VLAN and floor plan manager web application (PWA) for cPanel with MySQL",
+  "license": "UNLICENSED",
+  "author": "Sipan Danielyan <https://royalarm.uk>",
+  "homepage": "https://phachpanel.smarttechllc.am",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/RoyalArm001/patchpanel.git"
+  },
+  "keywords": [
+    "web-application",
+    "pwa",
+    "patch-panel",
+    "network-rack",
+    "vlan",
+    "switch-management",
+    "floor-plan",
+    "3d-visualization",
+    "nodejs",
+    "mysql",
+    "cpanel"
+  ],
   "main": "new-start.js",
   "scripts": {
     "start": "node new-start.js",

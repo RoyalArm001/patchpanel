@@ -1,0 +1,34 @@
+Proprietary License — All Rights Reserved
+
+Copyright (c) 2026 Sipan Danielyan (RoyalArm) / SmartTech LLC.
+All rights reserved.
+
+This repository contains the source code for Patch Panel (Իմ Փաչ), a
+proprietary, standalone full-stack web application and Progressive Web App
+(PWA) for network rack, patch panel, switch, VLAN, and floor-plan management.
+
+No permission is granted to any person or entity to copy, modify, publish,
+distribute, sublicense, resell, rent, lease, or make commercial use of this
+software or any substantial portion thereof, in source or binary form,
+without the prior written permission of the copyright holder.
+
+Authorized deployment is strictly limited to systems owned or operated by
+the copyright holder.
+
+Third-Party Software and Fonts
+------------------------------
+Third-party open-source packages and bundled fonts included with or
+referenced by this application are NOT covered by this proprietary license
+and remain governed solely by their respective licenses. Full attribution,
+copyright notices, and license references are provided in
+THIRD_PARTY_NOTICES.md.
+
+Disclaimer
+----------
+THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR OTHERWISE, ARISING
+FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THIS SOFTWARE.
