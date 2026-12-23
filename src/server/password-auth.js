@@ -192,7 +192,7 @@ function createUserAuth(store, options = {}) {
       ]).catch(() => {});
       setSessionCookie(req, res, token);
     }
-    return toPublicUser(row);
+    return { ...toPublicUser(row), session_id: row.session_id };
   }
 
   async function signup(res, emailInput, password, profile = {}, req = null) {

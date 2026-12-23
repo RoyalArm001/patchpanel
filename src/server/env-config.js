@@ -33,7 +33,7 @@ function normalizeEnv(source = process.env) {
   const env = { ...source };
   const trim = key => (typeof source[key] === 'string' ? source[key].trim() : '');
   env.NODE_ENV = trim('NODE_ENV') || 'development';
-  env.APP_URL = trim('APP_URL') || trim('RACKMAP_PUBLIC_URL') || 'https://phachpanel.smarttechllc.am';
+  env.APP_URL = trim('APP_URL') || trim('RACKMAP_PUBLIC_URL') || 'https://patchpanel.smarttechllc.am';
   env.DB_HOST = trim('DB_HOST') || 'localhost';
   env.DB_PORT = trim('DB_PORT') || '3306';
   env.DB_NAME = trim('DB_NAME');

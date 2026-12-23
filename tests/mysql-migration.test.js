@@ -775,3 +775,220 @@ test('POST /api/deploy/webhook enforces HMAC signature, handles ping/branch filt
   assert.deepEqual(await mainRes.json(), { ok: true, queued: true, branch: 'main' });
   assert.deepEqual(calls, [{ branch: 'main', ref: 'refs/heads/main' }]);
 });
+
+test('Admin Panel assets are served and /api/admin/* enforces auth, RBAC, MB storage and Git controls', async t => {
+  const { publicFiles } = require('../src/server/public-files');
+  const adminService = require('../src/server/admin-service');
+  for (const key of ['/admin.html', '/admin.js', '/admin.css']) {
+    assert.ok(publicFiles[key] && fs.existsSync(publicFiles[key]), `Missing public file for ${key}`);
+  }
+  assert.throws(() => adminService.validateBranch('../bad'), /Invalid Git branch/);
+  assert.throws(() => adminService.validateBranch('--exec'), /Invalid Git branch/);
+  assert.equal(adminService.validateBranch('main'), 'main');
+
+  const nowIso = new Date().toISOString();
+  const oldIso = '2025-01-01T00:00:00.000Z';
+  const mockUsers = new Map([
+    [
+      'admin-1',
+      { id: 'admin-1', email: 'admin@example.com', username: 'admin', full_name: 'Admin User', phone: '+37411', role: 'admin', team_access: 1, is_active: 1, created_at: oldIso, updated_at: oldIso, last_login_at: nowIso }
+    ],
+    [
+      'user-2',
+      { id: 'user-2', email: 'newuser@example.com', username: 'newbie', full_name: 'New User', phone: '+37422', role: 'personal', team_access: 0, is_active: 1, created_at: nowIso, updated_at: nowIso, last_login_at: null }
+    ]
+  ]);
+  const revokedQueries = [];
+  const mockPool = {
+    async query(sql, params = []) {
+      if (sql.includes('FROM users') && sql.includes('ORDER BY created_at DESC')) {
+        return [[...mockUsers.values()]];
+      }
+      if (sql.includes('FROM personal_accounts')) return [[]];
+      if (sql.includes('FROM personal_companies GROUP BY user_id')) {
+        return [[{ user_id: 'user-2', project_count: 2, projects_bytes: 2 * 1024 * 1024 }]];
+      }
+      if (sql.includes('FROM personal_history GROUP BY user_id')) {
+        return [[{ user_id: 'user-2', history_count: 5, history_bytes: 1024 * 1024 }]];
+      }
+      if (sql.includes('FROM view_links')) return [[]];
+      if (sql.includes('FROM user_sessions WHERE expires_at >')) {
+        return [[{ user_id: 'admin-1', active_sessions: 1 }, { user_id: 'user-2', active_sessions: 2 }]];
+      }
+      if (sql.includes('FROM companies') && sql.includes('OCTET_LENGTH')) {
+        return [[{ id: 'default', revision: 10, company_name: 'Politnika', floor_count: 6, body_bytes: 1536 * 1024, created_at: oldIso, updated_at: nowIso }]];
+      }
+      if (sql.includes('FROM company_history GROUP BY company_id')) {
+        return [[{ company_id: 'default', history_count: 50, history_bytes: 10 * 1024 * 1024 }]];
+      }
+      if (sql.includes('FROM automatic_backup_projects')) return [[{ count: 3, bytes: 5 * 1024 * 1024 }]];
+      if (sql.includes('FROM pin_keys')) return [[{ total: 13, admins: 1, enabled: 13 }]];
+      if (sql.includes('COUNT(*) AS total FROM audit_log')) return [[{ total: 42 }]];
+      if (sql.includes('information_schema.TABLES')) return [[{ total_bytes: 25 * 1024 * 1024 }]];
+      if (sql.includes('FROM user_sessions s') && sql.includes('JOIN users u')) {
+        return [[{ id: 's1', user_id: 'user-2', namespace: 'personal', ip: '1.2.3.4', user_agent: 'Chrome', created_at: nowIso, last_seen_at: nowIso, expires_at: nowIso, email: 'newuser@example.com', full_name: 'New User', role: 'personal' }]];
+      }
+      if (sql.includes('FROM users WHERE id = ? LIMIT 1')) {
+        const u = mockUsers.get(params[0]);
+        return [u ? [u] : []];
+      }
+      if (sql.includes('FROM personal_companies WHERE user_id = ?')) {
+        return [[{ project_count: 1, projects_bytes: 512 * 1024 }]];
+      }
+      if (sql.includes('FROM personal_history WHERE user_id = ?')) {
+        return [[{ history_count: 2, history_bytes: 512 * 1024 }]];
+      }
+      if (sql.includes('FROM user_sessions WHERE user_id = ? AND expires_at')) {
+        return [[
+          { id: 'sess-current', namespace: 'personal', ip: '127.0.0.1', user_agent: 'BrowserA', created_at: nowIso, last_seen_at: nowIso, expires_at: nowIso },
+          { id: 'sess-other', namespace: 'personal', ip: '127.0.0.2', user_agent: 'BrowserB', created_at: nowIso, last_seen_at: nowIso, expires_at: nowIso }
+        ]];
+      }
+      if (sql.startsWith('DELETE FROM user_sessions')) {
+        revokedQueries.push({ sql, params });
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.startsWith('INSERT INTO users')) {
+        mockUsers.set(params[0], { id: params[0], email: params[1], username: params[2], role: params[6], team_access: params[7], is_active: 1, created_at: nowIso });
+        return [{ affectedRows: 1 }];
+      }
+      if (sql.startsWith('INSERT INTO audit_log')) return [{ affectedRows: 1 }];
+      return [{ affectedRows: 1 }];
+    }
+  };
+
+  let activeRole = null;
+  let gitUpdated = [];
+  const server = createApp({
+    cloud: true,
+    enableBackupTimer: false,
+    store: {
+      cloud: true,
+      engine: 'mysql',
+      pool: mockPool,
+      ping: async () => ({ ok: true, schemaVersion: 3 }),
+      list: async () => [],
+      userUpdate: async (id, patch) => ({ updated: mockUsers.has(id), patch }),
+      close() {}
+    },
+    auth: {
+      authenticate: async () =>
+        activeRole ? { id: 'admin-1', email: 'admin@example.com', role: activeRole, team_access: true, session_id: 'sess-current', method: 'account' } : null,
+      clear() {}
+    },
+    personalAuth: {
+      authenticate: async () =>
+        activeRole ? { id: 'user-2', email: 'newuser@example.com', role: activeRole, team_access: false, session_id: 'sess-current', method: 'account' } : null,
+      clear() {}
+    },
+    accounts: {
+      authenticate: async () => null,
+      scope: () => ({ pool: mockPool, list: async () => [], read: async () => null }),
+      clear() {}
+    },
+    adminGit: {
+      getGitStatus: async (_root, _env, { fetch: didFetch }) => ({
+        available: true,
+        branch: 'main',
+        targetBranch: 'main',
+        commit: '50dab55',
+        remoteCommit: 'd4f4633',
+        behindCount: didFetch ? 1 : 0,
+        updateAvailable: didFetch,
+        webhookConfigured: true,
+        cronAutoUpdate: true,
+        cronBackup: true
+      }),
+      triggerGitUpdate: async (_root, branch) => {
+        gitUpdated.push(branch);
+        return { queued: true, branch };
+      },
+      updateEnvKey: () => {},
+      rotateWebhookSecret: async () => ({ secret: 's'.repeat(64), webhookUrl: 'https://patchpanel.smarttechllc.am/api/deploy/webhook' }),
+      installCpanelCrons: async () => ({ ok: true, output: 'installed' })
+    },
+    env: { NODE_ENV: 'production', APP_URL: 'https://patchpanel.smarttechllc.am' }
+  });
+  await new Promise(r => server.listen(0, '127.0.0.1', r));
+  t.after(async () => {
+    server.closeAllConnections();
+    await new Promise(r => server.close(r));
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  // /admin serves admin.html
+  const htmlRes = await fetch(base + '/admin');
+  assert.equal(htmlRes.status, 200);
+  assert.match(await htmlRes.text(), /admin\.js/);
+
+  // Unauthenticated -> 401
+  assert.equal((await fetch(base + '/api/admin/overview')).status, 401);
+
+  // Non-admin -> 403
+  activeRole = 'editor';
+  assert.equal((await fetch(base + '/api/admin/overview')).status, 403);
+  assert.equal((await fetch(base + '/api/admin/session')).status, 403);
+
+  // Admin overview returns user MB storage and new-user flag
+  activeRole = 'admin';
+  const ovRes = await fetch(base + '/api/admin/overview');
+  assert.equal(ovRes.status, 200);
+  const ov = await ovRes.json();
+  assert.equal(ov.summary.totalUsers, 2);
+  assert.equal(ov.summary.newUsers7d, 1);
+  assert.equal(ov.storage.database_mb, 25);
+  const newbie = ov.users.find(u => u.id === 'user-2');
+  assert.equal(newbie.total_mb, 3);
+  assert.equal(newbie.is_new, true);
+  assert.equal(ov.sharedCompanies[0].total_mb, 11.5);
+
+  // Self-demotion protection -> 400
+  const demoteRes = await fetch(base + '/api/admin/users', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'admin-1', role: 'viewer' })
+  });
+  assert.equal(demoteRes.status, 400);
+
+  // Admin password reset revokes sessions
+  const pwdRes = await fetch(base + '/api/admin/users/password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'user-2', password: 'NewStrongPassword2026!' })
+  });
+  assert.equal(pwdRes.status, 200);
+  assert.ok(revokedQueries.some(q => q.params[0] === 'user-2'));
+
+  // Admin Git check & update
+  const checkRes = await fetch(base + '/api/admin/git/check', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(checkRes.status, 200);
+  assert.equal((await checkRes.json()).updateAvailable, true);
+
+  const updRes = await fetch(base + '/api/admin/git/update', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(updRes.status, 202);
+  assert.deepEqual(gitUpdated, ['main']);
+
+  // User self-service security endpoint
+  const secRes = await fetch(base + '/api/account/security?space=account');
+  assert.equal(secRes.status, 200);
+  const sec = await secRes.json();
+  assert.equal(sec.storage.total_mb, 1);
+  assert.equal(sec.sessions.length, 2);
+  assert.equal(sec.sessions.find(s => s.id === 'sess-current').is_current, true);
+
+  const revOthersRes = await fetch(base + '/api/account/sessions/revoke-others?space=account', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}'
+  });
+  assert.equal(revOthersRes.status, 200);
+  assert.ok(revokedQueries.some(q => q.sql.includes('id <> ?') && q.params[1] === 'sess-current'));
+});

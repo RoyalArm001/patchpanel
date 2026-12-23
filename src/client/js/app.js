@@ -59,7 +59,7 @@ function renderLogin(method=pinEnabled?'pin':'account'){
   if(accountMode())return renderAccountLogin(accountMethod);
   ready=false;document.body.classList.add('login-view');document.body.classList.remove('rack-view');zoomControls.hidden=true;$('#dialog').close();
   const usePin=method==='pin'&&pinEnabled;
-  $('#content').innerHTML=tr('<section class="panel setup login-card"><div class="login-mark">▤</div><div class="eyebrow">ԻՄ ՓԱՉ · ԱՇԽԱՏԱԿՑԻ ՄՈՒՏՔ</div><h1>Իմ փաչ</h1><p class="login-intro">Բացեք ընկերությունների բազան և խմբագրեք ռաքերն ու միացումները։</p>')+(pinEnabled&&accountEnabled?'<div class="login-tabs">'+button(tr('PIN կոդ'),'login-pin','',usePin?'primary active':'')+button(tr('Թիմային հաշիվ'),'login-account','',!usePin?'primary active':'')+'</div>':'')+'<form id="loginForm">'+(usePin?input('pin',tr('Աշխատակցի PIN'),'','password',`required inputmode="numeric" pattern="[0-9]{8,12}" minlength="8" maxlength="12" autocomplete="off" placeholder="${esc(tr('Մուտքագրեք PIN կոդը'))}"`):input('email',tr('Էլ․ փոստ'),'','email','required autocomplete="username"')+input('password',tr('Գաղտնաբառ'),'','password','required autocomplete="current-password"'))+tr('<p id="loginError" role="alert"></p><button class="button primary" type="submit">Բացել աշխատանքային տարածքը →</button></form></section>');
+  $('#content').innerHTML=tr('<section class="panel setup login-card"><div class="login-mark">▤</div><div class="eyebrow">ԻՄ ՓԱՉ · ԱՇԽԱՏԱԿՑԻ ՄՈՒՏՔ</div><h1>Իմ փաչ</h1><p class="login-intro">Բացեք ընկերությունների բազան և խմբագրեք ռաքերն ու միացումները։</p>')+(pinEnabled&&accountEnabled?'<div class="login-tabs">'+button(tr('PIN կոդ'),'login-pin','',usePin?'primary active':'')+button(tr('Թիմային հաշիվ'),'login-account','',!usePin?'primary active':'')+'</div>':'')+'<form id="loginForm">'+(usePin?input('pin',tr('Աշխատակցի PIN'),'','password',`required inputmode="numeric" pattern="[0-9]{8,12}" minlength="8" maxlength="12" autocomplete="off" placeholder="${esc(tr('Մուտքագրեք PIN կոդը'))}"`):input('email',tr('Էլ․ փոստ'),'','email','required autocomplete="username"')+input('password',tr('Գաղտնաբառ'),'','password','required autocomplete="current-password"'))+tr('<p id="loginError" role="alert"></p><button class="button primary" type="submit">Բացել աշխատանքային տարածքը →</button></form><div class="actions" style="margin-top:12px;justify-content:center"><a class="button" href="/admin">'+esc(tr('Ադմին պանել'))+' →</a></div></section>');
   $('#leftPanel').inert=true;const rightToggle=$('#rightToggle');if(rightToggle)rightToggle.hidden=true;
   $('#loginForm').onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('button');b.disabled=true;try{const fd=new FormData(e.target);await api(usePin?'/api/auth/pin':'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(usePin?{pin:fd.get('pin'),client:liveSessionId}:{email:fd.get('email'),password:fd.get('password')})});onboardingChoice=storageMode;rememberWorkspace();if(dirty||portDraftDirty){ready=true;render();}else await init();}catch(err){if($('#loginError'))$('#loginError').textContent=tr(err.message);}finally{b.disabled=false;}};
 }
@@ -240,7 +240,7 @@ function renderWelcome(){
   $('#content').innerHTML=tr`<section class="welcome" aria-labelledby="welcomeTitle">
     <header class="welcome-heading"><span class="welcome-logo">${rack}</span><div><div class="eyebrow">ԻՄ ՓԱՉ</div><h1 id="welcomeTitle">Բարի գալուստ</h1><p>Բացեք ձեր նախագծերը կամ սկսեք նոր աշխատանք։</p></div></header>
     ${editorWorkspace?`<p class="hint">${tr('Սա գծագրության առանձին խմբագրիչն է։ Թիմային նախագծերը բացեք նույն PIN-ով կամ հաշվով։ Տեղային նախագծերը տեղափոխեք backup ֆայլով։')}</p>`:''}
-    <div class="actions welcome-guide"><a class="button primary" href="/?demo=1" target="_blank" rel="noopener">${tr('Բացել դեմոն')}</a>${button(tr('Օգնություն'),'help-open')}</div><div class="welcome-options">
+    <div class="actions welcome-guide"><a class="button primary" href="/?demo=1" target="_blank" rel="noopener">${tr('Բացել դեմոն')}</a>${button(tr('Օգնություն'),'help-open')}<a class="button" href="/admin">${tr('Ադմին պանել')}</a></div><div class="welcome-options">
       <section class="welcome-choice welcome-team" aria-labelledby="welcomeTeamTitle">
         <div class="welcome-card-top"><span class="welcome-icon">${pin}</span><span class="welcome-tag">Թիմային աշխատանք</span></div>
         <h2 id="welcomeTeamTitle">Ունե՞ք PIN կոդ</h2><p>Բացեք ձեր թիմի նախագծերը ղեկավարից ստացած PIN կոդով։</p>
@@ -1498,7 +1498,53 @@ function renderSettings(){
           ${button(tr('Բացել թիմի մուտքը'),'team-login')}
         </div>
       </section>`}
+      ${cloudMode?`
+      <section class="panel">
+        <div class="settings-card-head">
+          <h2><span class="settings-card-icon">🛡</span>${tr('Ադմին պանել')}</h2>
+        </div>
+        <p class="muted">${tr('Գրանցված օգտատերեր, MB ծավալ, Git ավտոմատ թարմացման կարգավորումներ և ակտիվ սեսիաների վերահսկողություն։')}</p>
+        <div class="actions">
+          <a class="button primary" href="/admin">${tr('Բացել Ադմին պանելը')} →</a>
+        </div>
+      </section>
+      <section class="panel" id="accountSecurityPanel">
+        <div class="settings-card-head">
+          <h2><span class="settings-card-icon">🔒</span>${tr('Հաշվի անվտանգություն')}</h2>
+        </div>
+        <div id="accountSecurityBody"><p class="hint">${tr('Բեռնվում է…')}</p></div>
+      </section>`:''}
     </div>`;
+
+    if(cloudMode){
+      const secBody=$('#accountSecurityBody');
+      if(secBody){
+        const secSpace=accountMode()?'account':'team';
+        api('/api/account/security?space='+secSpace).then(info=>{
+          if(!secBody.isConnected)return;
+          const sessList=info.sessions||[];
+          secBody.innerHTML=`<p class="hint">${esc(info.user?.email||'')} · ${Number(info.storage?.total_mb||0).toFixed(2)} MB · ${sessList.length} ${tr('ակտիվ սեսիա')}</p>
+            <div class="actions" style="margin-top:10px">
+              <button type="button" class="button small primary" id="secChangePwdBtn">${tr('Փոխել գաղտնաբառը')}</button>
+              <button type="button" class="button small danger" id="secRevokeOthersBtn">${tr('Ավարտել մյուս սեսիաները')}</button>
+            </div>`;
+          const pwdBtn=$('#secChangePwdBtn');
+          if(pwdBtn)pwdBtn.onclick=()=>modal(tr('Փոխել գաղտնաբառը'),input('currentPassword',tr('Ընթացիկ գաղտնաբառ'),'','password','required minlength="1"')+input('newPassword',tr('Նոր գաղտնաբառ (12+ նիշ)'),'','password','required minlength="12"'),async fd=>{
+            await api('/api/account/password?space='+secSpace,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({currentPassword:fd.get('currentPassword'),newPassword:fd.get('newPassword')})});
+            toast(tr('Գաղտնաբառը փոխված է'));
+          });
+          const revBtn=$('#secRevokeOthersBtn');
+          if(revBtn)revBtn.onclick=async()=>{
+            try{
+              const res=await api('/api/account/sessions/revoke-others?space='+secSpace,{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});
+              toast(tr('Մյուս սեսիաներն ավարտված են')+` (${res.revoked||0})`);
+            }catch(err){toast(err.message);}
+          };
+        }).catch(()=>{
+          if(secBody.isConnected)secBody.innerHTML=`<p class="hint">${tr('Անձնական սեսիայի և գաղտնաբառի կարգավորումները հասանելի են հաշվով մուտք գործելու դեպքում։')}</p>`;
+        });
+      }
+    }
 
     const networkInfo=$('#networkInfo');
     api('/api/network').then(x=>{

@@ -1,31 +1,59 @@
 {
-  "version": "6.0.10",
+  "version": "7.0.1",
   "date": "2026-12-23",
   "hy": {
     "title": "Հավելվածը թարմացվել է",
     "changes": [
-      "Վեբ հավելվածը պատրաստվել է անկախ MySQL/cPanel աշխատանքի համար։",
-      "Ուղղվել է CloudLinux Passenger մեկնարկը և ավելացվել է Git-ից ավտոմատ թարմացման աջակցություն։",
-      "Թարմացվել են փաստաթղթերը, լիցենզիայի և անվտանգության տեղեկությունները։"
+      "Ավելացվել է Ադմին պանել (/admin)՝ մուտքի էջից արագ անցումով, գրանցված օգտատերերի և նրանց MB ծավալի դիտմամբ։",
+      "Ավելացվել են Git ավտոմատ թարմացման կարգավորումներ անմիջապես ադմին էջում (ստուգում, թարմացում, Cron, Webhook և լոգեր)։",
+      "Ավելացվել է Հաշվի անվտանգության կենտրոն՝ ակտիվ սեսիաների կառավարմամբ և գաղտնաբառի փոփոխմամբ։"
     ]
   },
   "en": {
     "title": "App updated",
     "changes": [
-      "Prepared the web application for independent MySQL/cPanel hosting.",
-      "Fixed CloudLinux Passenger startup and added automatic Git update support.",
-      "Updated web app documentation, licensing, and security notices."
+      "Added a dedicated Admin Panel (/admin) accessible from the sign-in screen with registered users and per-user MB storage usage.",
+      "Added in-page Git auto-update settings (check, deploy now, Cron, Webhook secret, and live logs).",
+      "Added a User Security Center for managing active sessions, password changes, and enhanced PWA shortcuts."
     ]
   },
   "ru": {
     "title": "Приложение обновлено",
     "changes": [
-      "Веб-приложение подготовлено для независимой работы с MySQL на cPanel.",
-      "Исправлен запуск CloudLinux Passenger и добавлено автоматическое обновление из Git.",
-      "Обновлены документация, лицензионные и security-уведомления."
+      "Добавлена админ-панель (/admin) с быстрым входом со страницы авторизации, списком пользователей и объёмом данных в МБ.",
+      "Добавлены настройки автообновления Git прямо в панели администратора (проверка, обновление, Cron, Webhook и логи).",
+      "Добавлен центр безопасности аккаунта с управлением активными сессиями, сменой пароля и ярлыками PWA."
     ]
   },
   "history": [
+    {
+      "version": "6.0.10",
+      "date": "2026-12-23",
+      "hy": {
+        "title": "Հավելվածը թարմացվել է",
+        "changes": [
+          "Վեբ հավելվածը պատրաստվել է անկախ MySQL/cPanel աշխատանքի համար։",
+          "Ուղղվել է CloudLinux Passenger մեկնարկը և ավելացվել է Git-ից ավտոմատ թարմացման աջակցություն։",
+          "Թարմացվել են փաստաթղթերը, լիցենզիայի և անվտանգության տեղեկությունները։"
+        ]
+      },
+      "en": {
+        "title": "App updated",
+        "changes": [
+          "Prepared the web application for independent MySQL/cPanel hosting.",
+          "Fixed CloudLinux Passenger startup and added automatic Git update support.",
+          "Updated web app documentation, licensing, and security notices."
+        ]
+      },
+      "ru": {
+        "title": "Приложение обновлено",
+        "changes": [
+          "Веб-приложение подготовлено для независимой работы с MySQL на cPanel.",
+          "Исправлен запуск CloudLinux Passenger и добавлено автоматическое обновление из Git.",
+          "Обновлены документация, лицензионные и security-уведомления."
+        ]
+      }
+    },
     {
       "version": "6.0.9",
       "date": "2026-11-06",

@@ -16,7 +16,7 @@
 | Attribute | Value |
 | --- | --- |
 | **Application Type** | Independent Full-Stack Web Application &amp; Installable PWA |
-| **Production URL** | `https://phachpanel.smarttechllc.am` |
+| **Production URL** | `https://patchpanel.smarttechllc.am` |
 | **Runtime** | Node.js `>=22.0.0` (22.x / 24.x compatible, zero Docker/root required) |
 | **Database** | MySQL / MariaDB (`mysql2` connection pool, InnoDB `utf8mb4`) |
 | **Hosting Target** | cPanel / CloudLinux Phusion Passenger (`new-start.js`) |

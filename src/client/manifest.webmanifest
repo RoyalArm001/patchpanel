@@ -1,12 +1,14 @@
 {
   "id": "/",
-  "name": "Իմ փաչ",
-  "short_name": "Իմ փաչ",
-  "description": "Ռաքերի և ցանցային միացումների կառավարում",
+  "name": "Իմ Փաչ — Patch Panel",
+  "short_name": "Իմ Փաչ",
+  "description": "Ցանցային ռաքերի, փաչ պանելների, սվիչների, VLAN-ների և հատակագծերի կառավարման համակարգ",
   "lang": "hy",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "categories": ["utilities", "productivity", "business"],
   "background_color": "#f3f6f5",
   "theme_color": "#174e50",
   "icons": [
@@ -21,6 +23,26 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Հարկեր և ռաքեր",
+      "short_name": "Ռաքեր",
+      "url": "/#floors",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Քարտեզ",
+      "short_name": "Քարտեզ",
+      "url": "/#map",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Ադմին պանել",
+      "short_name": "Ադմին",
+      "url": "/admin",
+      "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     }
   ],
   "related_applications": [

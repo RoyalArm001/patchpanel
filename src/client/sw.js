@@ -48,7 +48,7 @@ async function fresh(request,key){
 }
 self.addEventListener('fetch',event=>{
   const url=new URL(event.request.url);
-  if(event.request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/'))return;
+  if(event.request.method!=='GET'||url.origin!==self.location.origin||url.pathname.startsWith('/api/')||url.pathname==='/admin'||url.pathname==='/admin/'||url.pathname==='/admin.html'||url.pathname==='/admin.js'||url.pathname==='/admin.css')return;
   if(event.request.mode==='navigate'){event.respondWith(fresh(event.request,EDITOR?'/editor.html':url.pathname==='/share.html'?'/share.html':'/index.html'));return;}
   if(SHELL.includes(url.pathname))event.respondWith(fresh(event.request,url.pathname));
 });

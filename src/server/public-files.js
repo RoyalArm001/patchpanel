@@ -32,6 +32,9 @@ const pdfjsAssets = Object.fromEntries(
 // Only these files may be served locally or copied to the public build.
 const localSources = {
   'index.html': 'src/client/index.html',
+  'admin.html': 'src/client/admin.html',
+  'admin.js': 'src/client/js/admin.js',
+  'admin.css': 'src/client/css/admin.css',
   'editor.html': 'src/client/editor.html',
   'editor.js': 'src/client/js/editor.js',
   'editor.css': 'src/client/css/editor.css',

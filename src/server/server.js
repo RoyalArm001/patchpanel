@@ -211,11 +211,19 @@ function createApp(options = {}) {
         'POST /api/backup/restore': 'backup.restore',
         'POST /api/account/pin/new': 'pin.rotate',
         'POST /api/account/password': 'password.change',
+        'POST /api/account/sessions/revoke-others': 'account.sessions_revoke',
         'POST /api/pins': 'pin.create',
         'PUT /api/pins': 'pin.update',
         'DELETE /api/pins': 'pin.delete',
         'POST /api/users': 'user.create',
         'PUT /api/users': 'user.update',
+        'POST /api/admin/users': 'admin.user.create',
+        'PUT /api/admin/users': 'admin.user.update',
+        'POST /api/admin/users/password': 'admin.user.password_reset',
+        'DELETE /api/admin/users/sessions': 'admin.user.sessions_revoke',
+        'POST /api/admin/git/update': 'admin.git.update',
+        'POST /api/admin/git/webhook-secret': 'admin.git.webhook_rotate',
+        'POST /api/admin/git/cron': 'admin.git.cron_install',
         'POST /api/companies': 'company.create',
         'PUT /api/state': 'project.update',
         'POST /api/auth/pin': 'pin.login',
@@ -294,7 +302,9 @@ function createApp(options = {}) {
       if (url.pathname === '/api/deploy/webhook') {
         res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
         res.auditContext.action = undefined;
-        if (!env.DEPLOY_WEBHOOK_SECRET || env.DEPLOY_WEBHOOK_SECRET.length < 32) {
+        const webhookSecret = process.env.DEPLOY_WEBHOOK_SECRET || env.DEPLOY_WEBHOOK_SECRET || '';
+        const deployBranch = process.env.DEPLOY_BRANCH || env.DEPLOY_BRANCH || 'main';
+        if (!webhookSecret || webhookSecret.length < 32) {
           return json(res, 404, { error: 'Not found' });
         }
         if (req.method !== 'POST') {
@@ -323,7 +333,7 @@ function createApp(options = {}) {
         }
         const providedSig = String(req.headers['x-hub-signature-256'] || '');
         const expectedSig =
-          'sha256=' + createHmac('sha256', env.DEPLOY_WEBHOOK_SECRET).update(rawBuf).digest('hex');
+          'sha256=' + createHmac('sha256', webhookSecret).update(rawBuf).digest('hex');
         if (!safeEqual(providedSig, expectedSig)) {
           return json(res, 401, { error: 'Invalid signature' });
         }
@@ -340,7 +350,7 @@ function createApp(options = {}) {
         if (ghEvent !== 'push') {
           return json(res, 200, { ok: true, ignored: true, event: ghEvent });
         }
-        const branch = env.DEPLOY_BRANCH || 'main';
+        const branch = deployBranch;
         const targetRef = 'refs/heads/' + branch;
         if (payload.ref && payload.ref !== targetRef) {
           return json(res, 200, { ok: true, ignored: true, ref: payload.ref });
@@ -473,7 +483,13 @@ function createApp(options = {}) {
           accounts.clear(res, req);
           return json(res, 200, { ok: true });
         }
-        const user = (await personalAuth.authenticate(req, res)) || (await accounts.authenticate(req, res));
+        const isSelfServiceTeam =
+          url.searchParams.get('space') === 'team' &&
+          ['/api/account/security', '/api/account/password', '/api/account/sessions/revoke-others'].includes(url.pathname);
+        const user =
+          (isSelfServiceTeam ? await accountAuth?.authenticate(req, res) : null) ||
+          (await personalAuth.authenticate(req, res)) ||
+          (await accounts.authenticate(req, res));
         if (!user) return json(res, 401, { error: tr('Մուտք գործեք ձեր անձնական հաշվով') });
         currentUser = user;
         if (url.pathname === '/api/auth/session') return json(res, 200, { user });
@@ -481,14 +497,36 @@ function createApp(options = {}) {
           Object.assign(res.auditContext, { space: 'account', owner: user.id, actor: 'account:' + user.id });
           return json(res, 200, { pin: await accounts.provision(user, true) });
         }
+        if (req.method === 'GET' && url.pathname === '/api/account/security') {
+          const adminService = require('./admin-service');
+          return json(res, 200, await adminService.getUserSecurityInfo(store.pool, user.id, user.session_id || ''));
+        }
+        if (req.method === 'POST' && url.pathname === '/api/account/sessions/revoke-others') {
+          const adminService = require('./admin-service');
+          const result = await adminService.revokeUserSessions(store.pool, user.id, {
+            exceptSessionId: user.session_id || ''
+          });
+          Object.assign(res.auditContext, {
+            space: isSelfServiceTeam ? 'shared' : 'account',
+            owner: isSelfServiceTeam ? '' : user.id,
+            actor: 'account:' + user.id
+          });
+          res.auditTarget = user.id;
+          return json(res, 200, { ok: true, ...result });
+        }
         if (req.method === 'POST' && url.pathname === '/api/account/password') {
-          if (user.method === 'recovery' || !personalAuth.changePassword) {
+          const pwdHandler = isSelfServiceTeam ? accountAuth : personalAuth;
+          if (user.method === 'recovery' || !pwdHandler?.changePassword) {
             return json(res, 403, { error: tr('Գաղտնաբառի փոփոխման համար մուտք գործեք գաղտնաբառով') });
           }
           const body = await readBody(req);
-          const changed = await personalAuth.changePassword(user.id, body.currentPassword, body.newPassword);
+          const changed = await pwdHandler.changePassword(user.id, body.currentPassword, body.newPassword);
           if (!changed.ok) return json(res, 400, { error: tr(changed.error) });
-          Object.assign(res.auditContext, { space: 'account', owner: user.id, actor: 'account:' + user.id });
+          Object.assign(res.auditContext, {
+            space: isSelfServiceTeam ? 'shared' : 'account',
+            owner: isSelfServiceTeam ? '' : user.id,
+            actor: 'account:' + user.id
+          });
           return json(res, 200, { ok: true });
         }
         actorId = 'account:' + user.id;
@@ -656,6 +694,153 @@ function createApp(options = {}) {
             res.auditTarget = id;
             return result.updated ? json(res, 200, { ok: true }) : json(res, 404, { error: tr('Չի գտնվել') });
           }
+        }
+
+        if (url.pathname.startsWith('/api/admin/')) {
+          if (!(await isTeamAdmin(user))) {
+            return json(res, 403, { ok: false, isAdmin: false, error: tr('Մուտքը միայն ադմինիստրատորի համար է') });
+          }
+          if (['POST', 'PUT', 'DELETE'].includes(req.method) && !req.headers['content-type']?.startsWith('application/json')) {
+            return json(res, 415, { error: tr('Պահանջվում է JSON') });
+          }
+          const adminService = require('./admin-service');
+          const adminGit = options.adminGit || adminService;
+
+          if (url.pathname === '/api/admin/session' && req.method === 'GET') {
+            return json(res, 200, { ok: true, isAdmin: true, user });
+          }
+          if (url.pathname === '/api/admin/overview' && req.method === 'GET') {
+            let appVersion = '';
+            try {
+              appVersion = JSON.parse(fs.readFileSync(publicFiles['/release.json'], 'utf8')).version || '';
+            } catch {
+              appVersion = '';
+            }
+            const overview = await adminService.getAdminOverview(store.pool, env);
+            return json(res, 200, { ok: true, appVersion, ...overview });
+          }
+          if (url.pathname === '/api/admin/sessions' && req.method === 'GET') {
+            return json(res, 200, await adminService.getActiveSessions(store.pool));
+          }
+          if (url.pathname === '/api/admin/users' && req.method === 'POST') {
+            const body = await readBody(req);
+            const email = passwordAuth.normalizeEmail(body.email);
+            const username = passwordAuth.normalizeUsername(body.username);
+            if (!email || username === false || typeof body.password !== 'string' || body.password.length < 12) {
+              return json(res, 400, { error: tr('Ստուգեք էլ․ փոստը, մուտքանունը և գաղտնաբառը (12+ նիշ)') });
+            }
+            const role = ['admin', 'editor', 'viewer', 'personal'].includes(body.role) ? body.role : 'personal';
+            const teamAccess = body.teamAccess !== undefined ? Boolean(body.teamAccess) : role !== 'personal';
+            const id = randomUUID();
+            const passwordHash = await passwordAuth.hashPassword(body.password);
+            await store.pool.query(
+              'INSERT INTO users(id, email, username, password_hash, full_name, phone, role, team_access, is_active, email_verified) VALUES(?, ?, ?, ?, ?, ?, ?, ?, 1, 1)',
+              [
+                id,
+                email,
+                username,
+                passwordHash,
+                String(body.fullName || '').trim().slice(0, 200),
+                String(body.phone || '').trim().slice(0, 60),
+                role,
+                teamAccess ? 1 : 0
+              ]
+            );
+            res.auditTarget = id;
+            return json(res, 201, { ok: true, id, email, role, team_access: teamAccess });
+          }
+          if (url.pathname === '/api/admin/users' && req.method === 'PUT') {
+            const body = await readBody(req);
+            const id = typeof body.id === 'string' ? body.id : '';
+            if (!id) return json(res, 400, { error: tr('Հարցման ձևաչափը սխալ է') });
+            if (
+              user.method === 'account' &&
+              id === user.id &&
+              (body.isActive === false || (body.role && body.role !== 'admin'))
+            ) {
+              return json(res, 400, { error: tr('Չեք կարող անջատել կամ նվազեցնել սեփական ադմինի իրավունքները') });
+            }
+            const result = await store.userUpdate(id, {
+              role: body.role,
+              teamAccess: typeof body.teamAccess === 'boolean' ? body.teamAccess : undefined,
+              isActive: typeof body.isActive === 'boolean' ? body.isActive : undefined,
+              fullName: body.fullName,
+              phone: body.phone
+            });
+            res.auditTarget = id;
+            return result.updated ? json(res, 200, { ok: true }) : json(res, 404, { error: tr('Չի գտնվել') });
+          }
+          if (url.pathname === '/api/admin/users/password' && req.method === 'POST') {
+            const body = await readBody(req);
+            const id = typeof body.id === 'string' ? body.id : '';
+            if (!id || typeof body.password !== 'string' || body.password.length < 12) {
+              return json(res, 400, { error: tr('Գաղտնաբառը պետք է լինի առնվազն 12 նիշ') });
+            }
+            const passwordHash = await passwordAuth.hashPassword(body.password);
+            const result = await store.userUpdate(id, { passwordHash });
+            if (!result.updated) return json(res, 404, { error: tr('Չի գտնվել') });
+            await adminService.revokeUserSessions(store.pool, id);
+            res.auditTarget = id;
+            return json(res, 200, { ok: true });
+          }
+          if (url.pathname === '/api/admin/users/sessions' && req.method === 'DELETE') {
+            const body = await readBody(req);
+            if (typeof body.sessionId === 'string' && body.sessionId) {
+              const result = await adminService.revokeSessionById(store.pool, body.sessionId);
+              res.auditTarget = body.sessionId;
+              return json(res, 200, { ok: true, ...result });
+            }
+            if (typeof body.userId === 'string' && body.userId) {
+              const exceptSessionId =
+                user.method === 'account' && body.userId === user.id && body.includeCurrent !== true
+                  ? user.session_id || ''
+                  : '';
+              const result = await adminService.revokeUserSessions(store.pool, body.userId, { exceptSessionId });
+              res.auditTarget = body.userId;
+              return json(res, 200, { ok: true, ...result });
+            }
+            return json(res, 400, { error: tr('Հարցման ձևաչափը սխալ է') });
+          }
+          if (url.pathname === '/api/admin/git/status' && req.method === 'GET') {
+            return json(res, 200, await adminGit.getGitStatus(root, env, { fetch: false }));
+          }
+          if (url.pathname === '/api/admin/git/check' && req.method === 'POST') {
+            return json(res, 200, await adminGit.getGitStatus(root, env, { fetch: true }));
+          }
+          if (url.pathname === '/api/admin/git/update' && req.method === 'POST') {
+            const branch = process.env.DEPLOY_BRANCH || env.DEPLOY_BRANCH || 'main';
+            const queued = await adminGit.triggerGitUpdate(root, branch);
+            res.auditTarget = branch;
+            return json(res, 202, { ok: true, ...queued });
+          }
+          if (url.pathname === '/api/admin/git/settings' && req.method === 'PUT') {
+            const body = await readBody(req);
+            let branch;
+            try {
+              branch = adminService.validateBranch(body.branch);
+            } catch {
+              return json(res, 400, { error: tr('Git branch-ի անունը սխալ է') });
+            }
+            if (adminGit.updateEnvKey) adminGit.updateEnvKey(root, 'DEPLOY_BRANCH', branch);
+            else adminService.updateEnvKey(root, 'DEPLOY_BRANCH', branch);
+            process.env.DEPLOY_BRANCH = branch;
+            env.DEPLOY_BRANCH = branch;
+            res.auditTarget = branch;
+            return json(res, 200, { ok: true, branch });
+          }
+          if (url.pathname === '/api/admin/git/webhook-secret' && req.method === 'POST') {
+            const rotated = adminGit.rotateWebhookSecret
+              ? await adminGit.rotateWebhookSecret(root, env)
+              : adminService.rotateWebhookSecret(root, env);
+            res.auditTarget = 'webhook-secret';
+            return json(res, 200, { ok: true, ...rotated });
+          }
+          if (url.pathname === '/api/admin/git/cron' && req.method === 'POST') {
+            const installed = await adminGit.installCpanelCrons(root);
+            res.auditTarget = 'crontab';
+            return json(res, 200, installed);
+          }
+          return json(res, 404, { error: tr('Չի գտնվել') });
         }
       }
 
@@ -1224,9 +1409,11 @@ function createApp(options = {}) {
         publicFiles[
           (url.pathname === '/' || url.pathname === '/index.html') && editorHost
             ? '/editor.html'
-            : url.pathname === '/'
-              ? '/index.html'
-              : url.pathname
+            : url.pathname === '/admin' || url.pathname === '/admin/'
+              ? '/admin.html'
+              : url.pathname === '/'
+                ? '/index.html'
+                : url.pathname
         ];
       if (req.method === 'GET' && file) {
         const mime = file.endsWith('.json')
