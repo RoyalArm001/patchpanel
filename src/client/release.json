@@ -1,31 +1,53 @@
 {
-  "version": "7.0.1",
+  "version": "7.0.2",
   "date": "2026-12-23",
   "hy": {
     "title": "Հավելվածը թարմացվել է",
     "changes": [
-      "Ավելացվել է Ադմին պանել (/admin)՝ մուտքի էջից արագ անցումով, գրանցված օգտատերերի և նրանց MB ծավալի դիտմամբ։",
-      "Ավելացվել են Git ավտոմատ թարմացման կարգավորումներ անմիջապես ադմին էջում (ստուգում, թարմացում, Cron, Webhook և լոգեր)։",
-      "Ավելացվել է Հաշվի անվտանգության կենտրոն՝ ակտիվ սեսիաների կառավարմամբ և գաղտնաբառի փոփոխմամբ։"
+      "Մաքրվել են նախագծից հին պլանավորման փաստաթղթերն ու չօգտագործվող սկրիպտները՝ պահպանելով միայն գործող վեբ հավելվածի ֆայլերը։"
     ]
   },
   "en": {
     "title": "App updated",
     "changes": [
-      "Added a dedicated Admin Panel (/admin) accessible from the sign-in screen with registered users and per-user MB storage usage.",
-      "Added in-page Git auto-update settings (check, deploy now, Cron, Webhook secret, and live logs).",
-      "Added a User Security Center for managing active sessions, password changes, and enhanced PWA shortcuts."
+      "Removed obsolete planning documents and unused legacy scripts to keep the repository clean."
     ]
   },
   "ru": {
     "title": "Приложение обновлено",
     "changes": [
-      "Добавлена админ-панель (/admin) с быстрым входом со страницы авторизации, списком пользователей и объёмом данных в МБ.",
-      "Добавлены настройки автообновления Git прямо в панели администратора (проверка, обновление, Cron, Webhook и логи).",
-      "Добавлен центр безопасности аккаунта с управлением активными сессиями, сменой пароля и ярлыками PWA."
+      "Удалены устаревшие документы планирования и неиспользуемые старые скрипты."
     ]
   },
   "history": [
+    {
+      "version": "7.0.1",
+      "date": "2026-12-23",
+      "hy": {
+        "title": "Հավելվածը թարմացվել է",
+        "changes": [
+          "Ավելացվել է Ադմին պանել (/admin)՝ մուտքի էջից արագ անցումով, գրանցված օգտատերերի և նրանց MB ծավալի դիտմամբ։",
+          "Ավելացվել են Git ավտոմատ թարմացման կարգավորումներ անմիջապես ադմին էջում (ստուգում, թարմացում, Cron, Webhook և լոգեր)։",
+          "Ավելացվել է Հաշվի անվտանգության կենտրոն՝ ակտիվ սեսիաների կառավարմամբ և գաղտնաբառի փոփոխմամբ։"
+        ]
+      },
+      "en": {
+        "title": "App updated",
+        "changes": [
+          "Added a dedicated Admin Panel (/admin) accessible from the sign-in screen with registered users and per-user MB storage usage.",
+          "Added in-page Git auto-update settings (check, deploy now, Cron, Webhook secret, and live logs).",
+          "Added a User Security Center for managing active sessions, password changes, and enhanced PWA shortcuts."
+        ]
+      },
+      "ru": {
+        "title": "Приложение обновлено",
+        "changes": [
+          "Добавлена админ-панель (/admin) с быстрым входом со страницы авторизации, списком пользователей и объёмом данных в МБ.",
+          "Добавлены настройки автообновления Git прямо в панели администратора (проверка, обновление, Cron, Webhook и логи).",
+          "Добавлен центр безопасности аккаунта с управлением активными сессиями, сменой пароля и ярлыками PWA."
+        ]
+      }
+    },
     {
       "version": "6.0.10",
       "date": "2026-12-23",

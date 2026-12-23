@@ -63,7 +63,7 @@
 | `scripts/` | DB CLI (`db.js`), user manager (`manage-users.js`), streaming PostgreSQL/SQL importer (`import-postgres.js`), health doctor (`doctor.js`), cPanel deploy/auto-update scripts |
 | `tests/` | Automated Node.js test suite (`node --test tests/*.test.js`) |
 | `assets/` | App logo/icons (`assets/icons/`), branding, and open-licensed fonts (`assets/fonts/`) |
-| `docs/` | Deployment guide ([DEPLOY-CPANEL.md](docs/DEPLOY-CPANEL.md)) and technical plans |
+| `docs/` | Deployment guide ([DEPLOY-CPANEL.md](docs/DEPLOY-CPANEL.md)) |
 
 ---
 
